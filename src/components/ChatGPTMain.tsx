@@ -223,7 +223,7 @@ const ChatMessageList = memo(function ChatMessageList({
                     <div className="rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-relaxed text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
                       <p className="whitespace-pre-wrap">{msg.content}</p>
                     </div>
-                    <div className="mt-1 flex justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="mt-1 flex justify-end gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100">
                       <button
                         type="button"
                         onClick={() => onStartEdit(msg.id, msg.content)}
