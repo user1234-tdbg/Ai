@@ -36,7 +36,7 @@ jobs:
           packages: platform-tools
 
       - name: Install app and Capacitor dependencies
-        run: npm install --no-save --package-lock=false @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+        run: npm install --no-save --package-lock=false --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
 
       - name: Build the web application
         run: npm run build
