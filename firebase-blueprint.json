@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile document isolated per authenticated Google user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name from Google account."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254,
+          "description": "Private verified Google email address."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Metadata document for a single user conversation shown in the sidebar history.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Conversation ID matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Sidebar display title for the conversation."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "gemini", "openai", "anthropic", "gauth", "developer", "creative", "research", "document"],
+          "description": "Active AI engine mode."
+        },
+        "isFusion": {
+          "type": "boolean",
+          "description": "Whether the conversation uses Mode Fusion."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of messages stored in the conversation subcollection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp used for sidebar sorting."
+        }
+      },
+      "required": ["id", "ownerId", "title", "mode", "isFusion", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a user conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Message ID matching the document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Message author role."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 32000,
+          "description": "Markdown text body of the message."
+        },
+        "resolvedModelName": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Optional label of the model that answered."
+        },
+        "isError": {
+          "type": "boolean",
+          "description": "Whether this assistant message represents an error notice."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Optional bounded list of web citation objects (max 15)."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Client millisecond timestamp for deterministic turn ordering within a batch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "role", "content", "createdAtMs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Strictly private user profile document owned by userId."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Per-user conversation metadata listed in the sidebar history."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging strictly to conversationId and owned by userId."
+    }
+  }
+}

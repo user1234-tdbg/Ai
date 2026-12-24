@@ -1,0 +1,573 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Code2,
+  GitMerge,
+  Image as ImageIcon,
+  Layers,
+  LogOut,
+  Moon,
+  MoreHorizontal,
+  PanelLeftClose,
+  Pencil,
+  PenSquare,
+  Search,
+  Settings,
+  Sparkles,
+  Sun,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { ASSETS } from '../lib/constants.ts';
+import type { GoogleAccountInfo } from '../lib/auth.ts';
+import type { Conversation, ModelEngineId, UserProfile } from '../types/tdbg.ts';
+
+export type ActiveChatMode = ModelEngineId | 'fusion' | 'reasoning';
+
+interface ChatGPTSidebarProps {
+  mobileOpen: boolean;
+  collapsed: boolean;
+  onCloseMobile: () => void;
+  onToggleCollapse: () => void;
+  conversations: Conversation[];
+  activeConversationId: string | null;
+  activeMode: ActiveChatMode;
+  onSelectConversation: (id: string) => void;
+  onRenameConversation: (id: string, title: string) => void;
+  onDeleteConversation: (id: string) => void;
+  onNewChat: (mode?: ActiveChatMode) => void;
+  onOpenSearch: () => void;
+  onOpenLibrary: () => void;
+  onOpenSettings: () => void;
+  onOpenPricing: () => void;
+  onOpenAuth: (mode: 'login' | 'signup') => void;
+  onSignOut: () => void;
+  googleUser: GoogleAccountInfo | null;
+  profile: UserProfile;
+  onToggleTheme: () => void;
+}
+
+type GroupKey = 'today' | 'yesterday' | 'week' | 'month' | 'older';
+
+const GROUP_LABELS: Record<GroupKey, string> = {
+  today: "Aujourd'hui",
+  yesterday: 'Hier',
+  week: '7 derniers jours',
+  month: '30 derniers jours',
+  older: 'Plus ancien',
+};
+
+function groupByDate(items: Conversation[]) {
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startYesterday = startToday - 86_400_000;
+  const startWeek = startToday - 7 * 86_400_000;
+  const startMonth = startToday - 30 * 86_400_000;
+
+  const buckets: Record<GroupKey, Conversation[]> = {
+    today: [],
+    yesterday: [],
+    week: [],
+    month: [],
+    older: [],
+  };
+
+  for (const c of items) {
+    const t = c.updatedAt || c.createdAt;
+    if (t >= startToday) buckets.today.push(c);
+    else if (t >= startYesterday) buckets.yesterday.push(c);
+    else if (t >= startWeek) buckets.week.push(c);
+    else if (t >= startMonth) buckets.month.push(c);
+    else buckets.older.push(c);
+  }
+
+  return (['today', 'yesterday', 'week', 'month', 'older'] as GroupKey[])
+    .filter((k) => buckets[k].length > 0)
+    .map((k) => ({ key: k, label: GROUP_LABELS[k], list: buckets[k] }));
+}
+
+const GPT_SHORTCUTS: Array<{
+  id: ActiveChatMode;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'fusion', label: 'TDBG ASTRA.2.0', icon: GitMerge },
+  { id: 'gauth', label: 'TDBG OMNI', icon: Layers },
+  { id: 'developer', label: 'TDBG Code', icon: Code2 },
+];
+
+export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
+  mobileOpen,
+  collapsed,
+  onCloseMobile,
+  onToggleCollapse,
+  conversations,
+  activeConversationId,
+  activeMode,
+  onSelectConversation,
+  onRenameConversation,
+  onDeleteConversation,
+  onNewChat,
+  onOpenSearch,
+  onOpenLibrary,
+  onOpenSettings,
+  onOpenPricing,
+  onOpenAuth,
+  onSignOut,
+  googleUser,
+  profile,
+  onToggleTheme,
+}: ChatGPTSidebarProps) {
+  const [menuConvId, setMenuConvId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const grouped = useMemo(() => {
+    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
+    return groupByDate(sorted);
+  }, [conversations]);
+
+  useEffect(() => {
+    if (!renamingId) return;
+    const t = window.setTimeout(() => renameInputRef.current?.focus(), 10);
+    return () => window.clearTimeout(t);
+  }, [renamingId]);
+
+  const commitRename = (id: string) => {
+    const trimmed = renameDraft.trim();
+    if (trimmed) onRenameConversation(id, trimmed);
+    setRenamingId(null);
+    setRenameDraft('');
+  };
+
+  return (
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-[260px] shrink-0 flex-col bg-[#F9F9F9] transition-transform duration-150 ease-out dark:bg-[#171717] lg:static lg:transition-[width,opacity] lg:duration-150 ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        } ${collapsed ? 'lg:w-0 lg:overflow-hidden lg:opacity-0 lg:pointer-events-none' : 'lg:translate-x-0 lg:w-[260px] lg:opacity-100'}`}
+      >
+        {/* Top Row: Collapse + Search/New icons (exact ChatGPT desktop header) */}
+        <div className="flex h-14 shrink-0 items-center justify-between px-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              onNewChat('auto');
+              onCloseMobile();
+            }}
+            className="flex items-center gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-black/6 dark:hover:bg-[#2F2F2F]"
+          >
+            <div className="h-6 w-6 shrink-0 overflow-hidden rounded-full bg-black">
+              <img
+                src={ASSETS.emblem}
+                alt="TDBG AI"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            </div>
+            <span className="text-[14px] font-semibold tracking-tight text-[#0D0D0D] dark:text-[#ECECEC] whitespace-nowrap">
+              TDBG AI
+            </span>
+          </button>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title="Fermer la barre latérale"
+              aria-label="Fermer la barre latérale"
+              className="hidden rounded-lg p-2 text-[#5D5D5D] transition-colors hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] dark:hover:text-white lg:inline-flex"
+            >
+              <PanelLeftClose className="h-[18px] w-[18px]" />
+            </button>
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Fermer le menu"
+              className="rounded-lg p-2 text-[#5D5D5D] hover:bg-black/6 dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] lg:hidden"
+            >
+              <X className="h-[18px] w-[18px]" />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Nav + Date-Grouped Chats */}
+        <div className="flex-1 overflow-y-auto px-2 pb-2">
+          {/* Core ChatGPT Actions */}
+          <div className="space-y-0.5 pb-4">
+            <button
+              type="button"
+              onClick={() => {
+                onNewChat('auto');
+                onCloseMobile();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
+            >
+              <PenSquare className="h-[17px] w-[17px] shrink-0" />
+              <span>Nouveau chat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onOpenSearch();
+                onCloseMobile();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
+            >
+              <Search className="h-[17px] w-[17px] shrink-0" />
+              <span>Rechercher des chats</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onOpenLibrary();
+                onCloseMobile();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
+            >
+              <ImageIcon className="h-[17px] w-[17px] shrink-0" />
+              <span>Bibliothèque</span>
+            </button>
+          </div>
+
+          {/* GPTs-style TDBG Shortcuts */}
+          <div className="space-y-0.5 pb-4">
+            <p className="px-2.5 pb-1 text-[12px] font-medium text-[#8E8E8E]">Explorer</p>
+            <button
+              type="button"
+              onClick={() => {
+                onNewChat('auto');
+                onCloseMobile();
+              }}
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] transition-colors whitespace-nowrap ${
+                activeMode === 'auto' && !activeConversationId
+                  ? 'bg-black/6 font-medium text-[#0D0D0D] dark:bg-[#212121] dark:text-white'
+                  : 'text-[#0D0D0D] hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121]'
+              }`}
+            >
+              <div className="h-[18px] w-[18px] shrink-0 overflow-hidden rounded-full bg-black">
+                <img
+                  src={ASSETS.emblem}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              </div>
+              <span>TDBG AI</span>
+            </button>
+
+            {GPT_SHORTCUTS.map((item) => {
+              const Icon = item.icon;
+              const isSelected = activeMode === item.id && !activeConversationId;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    onNewChat(item.id);
+                    onCloseMobile();
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] transition-colors whitespace-nowrap ${
+                    isSelected
+                      ? 'bg-black/6 font-medium text-[#0D0D0D] dark:bg-[#212121] dark:text-white'
+                      : 'text-[#0D0D0D] hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121]'
+                  }`}
+                >
+                  <Icon className="h-[17px] w-[17px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Date-Grouped Chats */}
+          <div>
+            {grouped.length === 0 ? (
+              <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">Aucun chat pour le moment</p>
+            ) : (
+              grouped.map((group) => (
+                <div key={group.key} className="mb-3">
+                  <p className="px-2.5 pb-1 pt-2 text-[12px] font-medium text-[#8E8E8E]">
+                    {group.label}
+                  </p>
+                  <ul className="space-y-0.5">
+                    {group.list.map((conv) => {
+                      const isActive = conv.id === activeConversationId;
+                      const isRenaming = renamingId === conv.id;
+                      const isMenuOpen = menuConvId === conv.id;
+                      return (
+                        <li
+                          key={conv.id}
+                          className={`group relative flex items-center rounded-lg transition-colors ${
+                            isActive
+                              ? 'bg-black/8 dark:bg-[#212121]'
+                              : 'hover:bg-black/5 dark:hover:bg-[#212121]/70'
+                          }`}
+                        >
+                          {isRenaming ? (
+                            <input
+                              ref={renameInputRef}
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onBlur={() => commitRename(conv.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') commitRename(conv.id);
+                                if (e.key === 'Escape') {
+                                  setRenamingId(null);
+                                  setRenameDraft('');
+                                }
+                              }}
+                              className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[13.5px] text-[#0D0D0D] ring-1 ring-[#10A37F] focus:outline-none dark:bg-[#2F2F2F] dark:text-white"
+                            />
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectConversation(conv.id);
+                                  onCloseMobile();
+                                }}
+                                className={`flex min-w-0 flex-1 items-center rounded-lg px-2.5 py-2 pr-8 text-left text-[13.5px] ${
+                                  isActive
+                                    ? 'text-[#0D0D0D] dark:text-white'
+                                    : 'text-[#2D2D2D] dark:text-[#ECECEC]/90'
+                                }`}
+                              >
+                                <span className="truncate">{conv.title || 'Nouveau chat'}</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setMenuConvId(isMenuOpen ? null : conv.id);
+                                }}
+                                aria-label="Options du chat"
+                                className={`absolute right-1 rounded-md p-1 text-[#8E8E8E] transition-opacity hover:text-[#0D0D0D] dark:hover:text-white ${
+                                  isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                                }`}
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </button>
+
+                              {isMenuOpen && (
+                                <>
+                                  <div
+                                    className="fixed inset-0 z-40"
+                                    onClick={() => setMenuConvId(null)}
+                                  />
+                                  <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-[#2F2F2F]">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setMenuConvId(null);
+                                        setRenamingId(conv.id);
+                                        setRenameDraft(conv.title);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                      Renommer
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setMenuConvId(null);
+                                        onDeleteConversation(conv.id);
+                                      }}
+                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      Supprimer
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Bottom User Section (exact ChatGPT logged-out CTA or signed-in Google account) */}
+        <div className="relative shrink-0 p-2.5">
+          {!googleUser ? (
+            <div className="rounded-2xl border border-black/10 bg-white p-3.5 dark:border-white/10 dark:bg-[#212121]">
+              <p className="text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
+                Enregistrez votre profil
+              </p>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-[#8E8E8E]">
+                Connectez-vous avec Google pour retrouver votre nom, photo et paramètres.
+              </p>
+              <div className="mt-3 flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAuth('signup');
+                    onCloseMobile();
+                  }}
+                  className="w-full rounded-full bg-[#0D0D0D] py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#0D0D0D]"
+                >
+                  S&apos;inscrire
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenAuth('login');
+                    onCloseMobile();
+                  }}
+                  className="w-full rounded-full border border-black/15 py-2 text-xs font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/20 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                >
+                  Se connecter
+                </button>
+              </div>
+              <div className="mt-2.5 flex items-center justify-between border-t border-black/8 pt-2 dark:border-white/8">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSettings();
+                    onCloseMobile();
+                  }}
+                  className="inline-flex items-center gap-1.5 text-[11.5px] text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#9B9B9B] dark:hover:text-white"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Paramètres
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggleTheme}
+                  aria-label="Changer de thème"
+                  className="rounded-md p-1 text-[#5D5D5D] hover:bg-black/5 dark:text-[#9B9B9B] dark:hover:bg-white/10"
+                >
+                  {profile.theme === 'dark' ? (
+                    <Sun className="h-3.5 w-3.5" />
+                  ) : (
+                    <Moon className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {profileMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setProfileMenuOpen(false)}
+                  />
+                  <div className="absolute bottom-full left-2 right-2 z-50 mb-1.5 rounded-2xl border border-black/10 bg-white p-1.5 shadow-2xl dark:border-white/10 dark:bg-[#2F2F2F]">
+                    <div className="mb-1 truncate border-b border-black/8 px-3 py-2 text-xs text-[#8E8E8E] dark:border-white/8">
+                      {googleUser.email}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onOpenPricing();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                    >
+                      <Sparkles className="h-4 w-4 text-[#8E8E8E]" />
+                      Passer à TDBG Plus
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                    >
+                      <Settings className="h-4 w-4 text-[#8E8E8E]" />
+                      Paramètres
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleTheme();
+                        setProfileMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                    >
+                      {profile.theme === 'dark' ? (
+                        <Sun className="h-4 w-4 text-[#8E8E8E]" />
+                      ) : (
+                        <Moon className="h-4 w-4 text-[#8E8E8E]" />
+                      )}
+                      {profile.theme === 'dark' ? 'Mode clair' : 'Mode sombre'}
+                    </button>
+
+                    <div className="my-1 border-t border-black/8 dark:border-white/8" />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      Se déconnecter
+                    </button>
+                  </div>
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="flex w-full items-center gap-2.5 rounded-xl p-2 text-left transition-colors hover:bg-black/6 dark:hover:bg-[#212121]"
+              >
+                {googleUser.photoURL ? (
+                  <img
+                    src={googleUser.photoURL}
+                    alt={googleUser.displayName}
+                    referrerPolicy="no-referrer"
+                    className="h-8 w-8 shrink-0 rounded-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10A37F] text-xs font-semibold text-white">
+                    {googleUser.displayName.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
+                    {googleUser.displayName}
+                  </p>
+                  <p className="truncate text-[11px] text-[#8E8E8E]">
+                    {profile.plan === 'free'
+                      ? 'Gratuit'
+                      : profile.plan.charAt(0).toUpperCase() + profile.plan.slice(1)}
+                  </p>
+                </div>
+              </button>
+            </>
+          )}
+        </div>
+      </aside>
+    </>
+  );
+});

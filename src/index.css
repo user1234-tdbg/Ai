@@ -1,0 +1,172 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "DM Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+  }
+
+  /* Minimal ChatGPT-style scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(142, 142, 142, 0.25);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(142, 142, 142, 0.45);
+    background-clip: content-box;
+  }
+}
+
+/* Crisp ChatGPT typing cursor */
+@keyframes gptBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+
+.gpt-cursor {
+  display: inline-block;
+  width: 8px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background-color: currentColor;
+  animation: gptBlink 0.9s ease-in-out infinite;
+}
+
+/* Clean, airy ChatGPT Markdown prose */
+.tdbg-prose {
+  font-size: 0.96875rem; /* 15.5px */
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+.tdbg-prose > * + * {
+  margin-top: 0.8rem;
+}
+.tdbg-prose h1, .tdbg-prose h2, .tdbg-prose h3, .tdbg-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.35rem;
+  margin-bottom: 0.45rem;
+  line-height: 1.35;
+}
+.tdbg-prose h1 { font-size: 1.35rem; }
+.tdbg-prose h2 { font-size: 1.18rem; }
+.tdbg-prose h3 { font-size: 1.04rem; }
+.tdbg-prose ul {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+}
+.tdbg-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+}
+.tdbg-prose li + li {
+  margin-top: 0.35rem;
+}
+.tdbg-prose li::marker {
+  color: #8e8e8e;
+}
+.tdbg-prose blockquote {
+  padding: 0.55rem 0.95rem;
+  border-radius: 0.5rem;
+  background: rgba(142, 142, 142, 0.1);
+}
+.tdbg-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  margin: 1rem 0;
+  overflow-x: auto;
+  display: block;
+}
+.tdbg-prose th, .tdbg-prose td {
+  padding: 0.55rem 0.8rem;
+  border: 1px solid rgba(142, 142, 142, 0.24);
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.tdbg-prose th {
+  background: rgba(142, 142, 142, 0.1);
+  font-weight: 600;
+}
+.tdbg-prose a {
+  color: #10a37f;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tdbg-prose hr {
+  border: none;
+  border-top: 1px solid rgba(142, 142, 142, 0.22);
+  margin: 1.15rem 0;
+}
+
+/* Smooth ChatGPT-style Live Voice Orb animations */
+@keyframes voiceSpinSlow {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes voiceBreathe {
+  0%, 100% { opacity: 0.72; transform: scale(1); }
+  50% { opacity: 0.96; transform: scale(1.06); }
+}
+
+.voice-orb-swirl {
+  animation: voiceSpinSlow 14s linear infinite;
+}
+
+.voice-orb-swirl-reverse {
+  animation: voiceSpinSlow 20s linear infinite reverse;
+}
+
+.voice-orb-breathe {
+  animation: voiceBreathe 3.6s ease-in-out infinite;
+}
+
+/* Crisp French BAC exam style math, physics & chemistry equations (KaTeX) */
+.tdbg-prose .katex {
+  font-size: 1.04em;
+  color: inherit;
+}
+.tdbg-prose .katex-display {
+  margin: 0.9rem 0;
+  padding: 0.75rem 1rem;
+  border-radius: 0.75rem;
+  background: rgba(142, 142, 142, 0.08);
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+.dark .tdbg-prose .katex-display {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* Smooth 3-second startup splash progress bar */
+@keyframes splashProgress {
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
+}
+.splash-progress-bar {
+  transform-origin: left center;
+  animation: splashProgress 2.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+

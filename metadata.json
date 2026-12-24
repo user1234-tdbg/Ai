@@ -1,0 +1,6 @@
+{
+  "name": "TDBG AI",
+  "description": "Plateforme d'intelligence artificielle universelle : chat multimodèle, mode Fusion, espace étudiant Gauth, analyse de documents, recherche web et studio multimodal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

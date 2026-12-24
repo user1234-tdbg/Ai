@@ -1,0 +1,117 @@
+import type {
+  Conversation,
+  StoredFileRecord,
+  UserProfile,
+} from '../types/tdbg.ts';
+
+const KEYS = {
+  conversations: 'tdbg_ai_conversations_v1',
+  profile: 'tdbg_ai_profile_v1',
+  files: 'tdbg_ai_files_v1',
+};
+
+function todayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getDefaultProfile(): UserProfile {
+  return {
+    name: 'Utilisateur TDBG',
+    email: '',
+    role: 'Créateur / Étudiant',
+    plan: 'free',
+    language: 'fr',
+    theme: 'dark',
+    customInstructions: '',
+    memoryEnabled: true,
+    memoryFacts: [],
+    autoFallback: true,
+    defaultModel: 'auto',
+    defaultThinkingLevel: 'minimal',
+    defaultStyle: 'balanced',
+    messagesSentToday: 0,
+    lastUsageDate: todayKey(),
+    signedIn: false,
+  };
+}
+
+export function loadProfile(): UserProfile {
+  try {
+    const raw = localStorage.getItem(KEYS.profile);
+    if (!raw) return getDefaultProfile();
+    const parsed = JSON.parse(raw) as Partial<UserProfile>;
+    const merged: UserProfile = {
+      ...getDefaultProfile(),
+      ...parsed,
+      memoryFacts: Array.isArray(parsed.memoryFacts) ? parsed.memoryFacts : [],
+    };
+    if (merged.lastUsageDate !== todayKey()) {
+      merged.messagesSentToday = 0;
+      merged.lastUsageDate = todayKey();
+    }
+    return merged;
+  } catch {
+    return getDefaultProfile();
+  }
+}
+
+export function saveProfile(profile: UserProfile): void {
+  try {
+    localStorage.setItem(KEYS.profile, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota issues gracefully
+  }
+}
+
+export function loadConversations(): Conversation[] {
+  try {
+    const raw = localStorage.getItem(KEYS.conversations);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 60);
+  } catch {
+    return [];
+  }
+}
+
+export function saveConversations(conversations: Conversation[]): void {
+  try {
+    // Keep conversations lean (no base64 images stored in localStorage)
+    const lean = conversations.slice(0, 60).map((c) => ({
+      ...c,
+      messages: c.messages.map((m) => ({
+        ...m,
+        isStreaming: false,
+      })),
+    }));
+    localStorage.setItem(KEYS.conversations, JSON.stringify(lean));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function loadStoredFiles(): StoredFileRecord[] {
+  try {
+    const raw = localStorage.getItem(KEYS.files);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredFiles(files: StoredFileRecord[]): void {
+  try {
+    localStorage.setItem(KEYS.files, JSON.stringify(files.slice(0, 40)));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function clearAllLocalData(): void {
+  localStorage.removeItem(KEYS.conversations);
+  localStorage.removeItem(KEYS.profile);
+  localStorage.removeItem(KEYS.files);
+}

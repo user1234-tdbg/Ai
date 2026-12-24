@@ -1,0 +1,162 @@
+export type ModelEngineId =
+  | 'auto'
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'gauth'
+  | 'developer'
+  | 'creative'
+  | 'research'
+  | 'document';
+
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+export type ResponseStyle = 'concise' | 'balanced' | 'detailed';
+export type AppView =
+  | 'chat'
+  | 'fusion'
+  | 'student'
+  | 'documents'
+  | 'image'
+  | 'pricing'
+  | 'account'
+  | 'settings';
+
+export type SubscriptionPlanId = 'free' | 'standard' | 'premium' | 'ultimate';
+
+export interface ProviderStatus {
+  id: ModelEngineId;
+  name: string;
+  vendor: string;
+  description: string;
+  connected: boolean;
+  underlyingModel: string;
+  supportsVision: boolean;
+  supportsSearch: boolean;
+  supportsStreaming: boolean;
+  requiresOptionalKey?: string;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'image' | 'pdf' | 'document' | 'spreadsheet' | 'presentation' | 'text';
+  /** Base64 string without data URL prefix (for images/PDFs sent natively to AI) */
+  dataBase64?: string;
+  /** Preview data URL (only kept in memory or small thumbnails, never persisted blindly) */
+  previewUrl?: string;
+  /** Extracted text from Office/text/CSV files */
+  extractedText?: string;
+  /** Metadata about sheets/pages/word count */
+  summary?: string;
+}
+
+export interface CitationSource {
+  url: string;
+  title?: string;
+}
+
+export interface FusionColumnResult {
+  id: string;
+  engineName: string;
+  providerLabel: string;
+  angle: string;
+  content: string;
+  status: 'loading' | 'done' | 'error';
+  error?: string;
+  durationMs?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+  modelId?: ModelEngineId;
+  resolvedModelName?: string;
+  providerLabel?: string;
+  fallbackNotice?: string;
+  thinkingLevel?: ThinkingLevel;
+  sources?: CitationSource[];
+  attachments?: Omit<Attachment, 'dataBase64' | 'previewUrl'>[];
+  fusionColumns?: FusionColumnResult[];
+  imageDataUrl?: string;
+  isError?: boolean;
+  isStreaming?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  mode: ModelEngineId;
+  isFusion?: boolean;
+  messages: ChatMessage[];
+}
+
+export interface MemoryFact {
+  id: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface UserProfile {
+  name: string;
+  email: string;
+  role: string;
+  plan: SubscriptionPlanId;
+  language: 'fr' | 'en' | 'es';
+  theme: 'dark' | 'light';
+  customInstructions: string;
+  memoryEnabled: boolean;
+  memoryFacts: MemoryFact[];
+  autoFallback: boolean;
+  defaultModel: ModelEngineId;
+  defaultThinkingLevel: ThinkingLevel;
+  defaultStyle: ResponseStyle;
+  messagesSentToday: number;
+  lastUsageDate: string;
+  signedIn: boolean;
+}
+
+export interface StoredFileRecord {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: Attachment['kind'];
+  summary?: string;
+  extractedPreview?: string;
+  uploadedAt: number;
+}
+
+export interface QuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  formulaHint?: string;
+}
+
+export interface QuizPayload {
+  title: string;
+  subject: string;
+  level: string;
+  questions: QuizQuestion[];
+}
+
+export interface FlashcardItem {
+  front: string;
+  back: string;
+  keyFormula?: string;
+  tip?: string;
+}
+
+export interface FlashcardsPayload {
+  title: string;
+  subject: string;
+  cards: FlashcardItem[];
+}

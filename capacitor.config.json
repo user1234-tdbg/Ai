@@ -1,0 +1,19 @@
+{
+  "appId": "com.tdbg.ai",
+  "appName": "TDBG AI",
+  "webDir": "dist",
+  "server": {
+    "url": "https://ais-pre-qngm24veu7dldhep5c3e6i-944423250438.europe-west2.run.app",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#030711"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 3000,
+      "backgroundColor": "#030711",
+      "showSpinner": false
+    }
+  }
+}
