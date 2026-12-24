@@ -19,6 +19,7 @@ import {
   Share2,
   Square,
   Telescope,
+  TextSelect,
   ThumbsDown,
   ThumbsUp,
   Volume2,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
+import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
 import { consumeSSE } from '../lib/sse.ts';
 import type {
   Attachment,
@@ -142,6 +144,7 @@ interface ChatMessageListProps {
   editingId: string | null;
   editDraft: string;
   copiedId: string | null;
+  sharedId: string | null;
   speakingId: string | null;
   feedback: Record<string, 'up' | 'down'>;
   language: string;
@@ -150,6 +153,7 @@ interface ChatMessageListProps {
   onEditDraftChange: (value: string) => void;
   onEditSubmit: (idx: number, text: string) => void;
   onCopy: (id: string, text: string) => void;
+  onShareMessage: (id: string, text: string) => void;
   onToggleFeedback: (id: string, kind: 'up' | 'down') => void;
   onSpeak: (id: string, text: string) => void;
   onRegenerate: (idx: number) => void;
@@ -160,6 +164,7 @@ const ChatMessageList = memo(function ChatMessageList({
   editingId,
   editDraft,
   copiedId,
+  sharedId,
   speakingId,
   feedback,
   language,
@@ -168,10 +173,13 @@ const ChatMessageList = memo(function ChatMessageList({
   onEditDraftChange,
   onEditSubmit,
   onCopy,
+  onShareMessage,
   onToggleFeedback,
   onSpeak,
   onRegenerate,
 }: ChatMessageListProps) {
+  const userTextRefs = useRef<Record<string, HTMLParagraphElement | null>>({});
+
   return (
     <>
       {messages.map((msg, idx) => {
@@ -221,24 +229,55 @@ const ChatMessageList = memo(function ChatMessageList({
                       </div>
                     )}
                     <div className="rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-relaxed text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
-                      <p className="whitespace-pre-wrap">{msg.content}</p>
-                    </div>
-                    <div className="mt-1 flex justify-end gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                      <button
-                        type="button"
-                        onClick={() => onStartEdit(msg.id, msg.content)}
-                        aria-label="Modifier"
-                        className="rounded-lg p-1.5 text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      <p
+                        ref={(el) => {
+                          userTextRefs.current[msg.id] = el;
+                        }}
+                        className="select-text whitespace-pre-wrap break-words"
                       >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                        {msg.content}
+                      </p>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                       <button
                         type="button"
                         onClick={() => onCopy(msg.id, msg.content)}
+                        title="Copier le prompt"
                         aria-label="Copier"
-                        className="rounded-lg p-1.5 text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                        className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                       >
                         {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span className="hidden sm:inline">{copiedId === msg.id ? 'Copié' : 'Copier'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onStartEdit(msg.id, msg.content)}
+                        title="Modifier le prompt"
+                        aria-label="Modifier"
+                        className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Modifier</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectElementText(userTextRefs.current[msg.id])}
+                        title="Sélectionner le texte"
+                        aria-label="Sélectionner"
+                        className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <TextSelect className="h-3.5 w-3.5" />
+                        <span className="hidden sm:inline">Sélectionner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onShareMessage(msg.id, msg.content)}
+                        title="Partager le prompt"
+                        aria-label="Partager"
+                        className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        {sharedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                        <span className="hidden sm:inline">{sharedId === msg.id ? 'Partagé' : 'Partager'}</span>
                       </button>
                     </div>
                   </>
@@ -336,6 +375,15 @@ const ChatMessageList = memo(function ChatMessageList({
                   </button>
                   <button
                     type="button"
+                    onClick={() => onShareMessage(msg.id, msg.content)}
+                    title="Partager"
+                    aria-label="Partager la réponse"
+                    className="rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                  >
+                    {sharedId === msg.id ? <Check className="h-4 w-4 text-[#10A37F]" /> : <Share2 className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onToggleFeedback(msg.id, 'up')}
                     title="Bonne réponse"
                     className={`rounded-lg p-1.5 hover:bg-black/5 dark:hover:bg-white/10 ${
@@ -416,6 +464,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [streaming, setStreaming] = useState(false);
   const [liveStream, setLiveStream] = useState<StreamState | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [sharedId, setSharedId] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -787,14 +836,19 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   sendMessageRef.current = sendMessage;
 
   const handleCopy = useCallback(async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
-    } catch {
-      // Ignore
-    }
+    const ok = await copyPromptText(text);
+    if (!ok) return;
+    setCopiedId(id);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+  }, []);
+
+  const handleShareMessage = useCallback(async (id: string, text: string) => {
+    const res = await sharePromptText(text, 'TDBG AI');
+    if (res === 'failed') return;
+    setSharedId(id);
+    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setSharedId(null), 1800);
   }, []);
 
   const handleShare = async () => {
@@ -802,14 +856,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const md = localMessages
       .map((m) => `**${m.role === 'user' ? 'Vous' : 'TDBG AI'}**\n\n${m.content}`)
       .join('\n\n---\n\n');
-    try {
-      await navigator.clipboard.writeText(md);
-      setShareCopied(true);
-      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
-      shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
-    } catch {
-      // Ignore
-    }
+    const res = await sharePromptText(md, conversation?.title || 'TDBG AI');
+    if (res === 'failed') return;
+    setShareCopied(true);
+    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
   };
 
   const handleStartEdit = useCallback((id: string, content: string) => {
@@ -991,6 +1042,51 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           rows={1}
           className="w-full resize-none bg-transparent px-2.5 py-1 text-[16px] leading-relaxed text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
         />
+
+        {input.trim().length > 0 && (
+          <div className="mt-0.5 flex items-center justify-end gap-0.5 px-1 text-[11.5px] text-[#8E8E8E]">
+            <button
+              type="button"
+              onClick={() => handleCopy('draft_prompt', input)}
+              title="Copier le brouillon"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              {copiedId === 'draft_prompt' ? (
+                <Check className="h-3 w-3 text-[#10A37F]" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
+              <span>{copiedId === 'draft_prompt' ? 'Copié' : 'Copier'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const el = textareaRef.current;
+                if (!el) return;
+                el.focus();
+                el.select();
+              }}
+              title="Tout sélectionner"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <TextSelect className="h-3 w-3" />
+              <span>Sélectionner</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleShareMessage('draft_prompt', input)}
+              title="Partager le prompt"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              {sharedId === 'draft_prompt' ? (
+                <Check className="h-3 w-3 text-[#10A37F]" />
+              ) : (
+                <Share2 className="h-3 w-3" />
+              )}
+              <span>{sharedId === 'draft_prompt' ? 'Partagé' : 'Partager'}</span>
+            </button>
+          </div>
+        )}
 
         <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -1310,6 +1406,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 editingId={editingId}
                 editDraft={editDraft}
                 copiedId={copiedId}
+                sharedId={sharedId}
                 speakingId={speakingId}
                 feedback={feedback}
                 language={profile.language}
@@ -1318,6 +1415,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 onEditDraftChange={setEditDraft}
                 onEditSubmit={handleEditSubmit}
                 onCopy={handleCopy}
+                onShareMessage={handleShareMessage}
                 onToggleFeedback={handleToggleFeedback}
                 onSpeak={handleSpeak}
                 onRegenerate={handleRegenerate}

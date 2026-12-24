@@ -2,22 +2,28 @@ import React, { memo, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Camera,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   FileText,
   Globe,
   HelpCircle,
   Layers,
   Loader2,
+  Pencil,
   RotateCcw,
   Send,
+  Share2,
   Sparkles,
   Telescope,
+  TextSelect,
   X,
   XCircle,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
+import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
 import { consumeSSE } from '../lib/sse.ts';
 import type {
   Attachment,
@@ -122,6 +128,12 @@ export const GauthFusionView = memo(function GauthFusionView({
   const [followUp, setFollowUp] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [sharedKey, setSharedKey] = useState<string | null>(null);
+  const [editingTarget, setEditingTarget] = useState<
+    null | { kind: 'main' } | { kind: 'followup'; index: number }
+  >(null);
+  const [editDraft, setEditDraft] = useState('');
 
   // Quiz state
   const [quizTopic, setQuizTopic] = useState('Équations du second degré');
@@ -144,6 +156,11 @@ export const GauthFusionView = memo(function GauthFusionView({
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const mainPromptElRef = useRef<HTMLParagraphElement | null>(null);
+  const followUpTextRefs = useRef<Record<string, HTMLParagraphElement | null>>({});
+  const copyTimerRef = useRef<number | null>(null);
+  const shareTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const quizAbortRef = useRef<AbortController | null>(null);
   const cardsAbortRef = useRef<AbortController | null>(null);
@@ -224,9 +241,27 @@ export const GauthFusionView = memo(function GauthFusionView({
       abortRef.current?.abort();
       quizAbortRef.current?.abort();
       cardsAbortRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
       clearStreamTimers();
     };
   }, []);
+
+  const handleCopyPrompt = async (key: string, text: string) => {
+    const ok = await copyPromptText(text);
+    if (!ok) return;
+    setCopiedKey(key);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1500);
+  };
+
+  const handleSharePrompt = async (key: string, text: string) => {
+    const res = await sharePromptText(text, 'TDBG ASTRA.2.0');
+    if (res === 'failed') return;
+    setSharedKey(key);
+    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+    shareTimerRef.current = window.setTimeout(() => setSharedKey(null), 1800);
+  };
 
   const handleImageFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
@@ -256,7 +291,11 @@ export const GauthFusionView = memo(function GauthFusionView({
     }
   };
 
-  const runSolve = async (textOverride?: string, isFollowUp = false) => {
+  const runSolve = async (
+    textOverride?: string,
+    isFollowUp = false,
+    historyOverride?: ChatMessage[]
+  ) => {
     const question = (textOverride ?? prompt).trim();
     const attToSend = attachment;
     if (!question && !attToSend) return;
@@ -297,7 +336,9 @@ export const GauthFusionView = memo(function GauthFusionView({
         : undefined,
     };
 
-    const nextHistory = isFollowUp ? [...messages, userMsg] : [userMsg];
+    const nextHistory = isFollowUp
+      ? [...(historyOverride ?? messages), userMsg]
+      : [userMsg];
 
     if (!isFollowUp) {
       setSolvedPrompt(userContent);
@@ -692,6 +733,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                 {/* Text Problem Input */}
                 <div className="rounded-3xl border border-black/10 bg-[#F4F4F4] p-3 dark:border-white/10 dark:bg-[#303030]">
                   <textarea
+                    ref={promptRef}
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     onKeyDown={(e) => {
@@ -704,6 +746,39 @@ export const GauthFusionView = memo(function GauthFusionView({
                     placeholder={`Écrivez votre énoncé de ${subject} (${level})…`}
                     className="w-full resize-none bg-transparent px-2 py-1 text-[15.5px] text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
                   />
+                  {prompt.trim().length > 0 && (
+                    <div className="mt-1 flex items-center justify-end gap-0.5 px-1 text-[11.5px] text-[#8E8E8E]">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPrompt('astra_draft', prompt)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        {copiedKey === 'astra_draft' ? <Check className="h-3 w-3 text-[#10A37F]" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedKey === 'astra_draft' ? 'Copié' : 'Copier'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = promptRef.current;
+                          if (!el) return;
+                          el.focus();
+                          el.select();
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <TextSelect className="h-3 w-3" />
+                        <span>Sélectionner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSharePrompt('astra_draft', prompt)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        {sharedKey === 'astra_draft' ? <Check className="h-3 w-3 text-[#10A37F]" /> : <Share2 className="h-3 w-3" />}
+                        <span>{sharedKey === 'astra_draft' ? 'Partagé' : 'Partager'}</span>
+                      </button>
+                    </div>
+                  )}
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ComposerPlusMenu
@@ -773,32 +848,109 @@ export const GauthFusionView = memo(function GauthFusionView({
             ) : (
               /* Structured Gauth Solution Card + Follow-up Thread */
               <div className="space-y-4">
-                <div className="flex items-start justify-between gap-3 rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#171717]">
-                  <div className="flex min-w-0 items-start gap-3">
-                    {solvedImagePreview && (
-                      <img
-                        src={solvedImagePreview}
-                        alt="Exercice"
-                        className="h-16 w-16 shrink-0 rounded-xl object-cover"
-                      />
-                    )}
-                    <div className="min-w-0">
-                      <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#10A37F]">
-                        {subject} · {level}
-                      </p>
-                      <p className="mt-1 text-[15px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
-                        {solvedPrompt}
-                      </p>
+                <div className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#171717]">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-3">
+                      {solvedImagePreview && (
+                        <img
+                          src={solvedImagePreview}
+                          alt="Exercice"
+                          className="h-16 w-16 shrink-0 rounded-xl object-cover"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#10A37F]">
+                          {subject} · {level}
+                        </p>
+                        {editingTarget?.kind === 'main' ? (
+                          <div className="mt-2 rounded-2xl border border-black/10 bg-white p-2.5 dark:border-white/10 dark:bg-[#2A2A2A]">
+                            <textarea
+                              value={editDraft}
+                              onChange={(e) => setEditDraft(e.target.value)}
+                              rows={3}
+                              className="w-full resize-none bg-transparent text-[14.5px] text-[#0D0D0D] focus:outline-none dark:text-[#ECECEC]"
+                            />
+                            <div className="mt-2 flex justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingTarget(null)}
+                                className="rounded-full px-3 py-1 text-xs text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+                              >
+                                Annuler
+                              </button>
+                              <button
+                                type="button"
+                                disabled={solving || !editDraft.trim()}
+                                onClick={() => {
+                                  const nextText = editDraft.trim();
+                                  if (!nextText) return;
+                                  setEditingTarget(null);
+                                  void runSolve(nextText, false);
+                                }}
+                                className="rounded-full bg-[#10A37F] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                              >
+                                Résoudre
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p
+                            ref={mainPromptElRef}
+                            className="select-text mt-1 break-words text-[15px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]"
+                          >
+                            {solvedPrompt}
+                          </p>
+                        )}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={resetSolver}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-black/10 px-3 py-1.5 text-xs font-medium text-[#5D5D5D] hover:bg-black/5 dark:border-white/15 dark:text-[#B4B4B4] dark:hover:bg-[#303030]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Nouvel exercice</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={resetSolver}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-black/10 px-3 py-1.5 text-xs font-medium text-[#5D5D5D] hover:bg-black/5 dark:border-white/15 dark:text-[#B4B4B4] dark:hover:bg-[#303030]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Nouvel exercice
-                  </button>
+                  {editingTarget?.kind !== 'main' && solvedPrompt && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-black/8 pt-2 text-[11.5px] text-[#8E8E8E] dark:border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyPrompt('astra_main', solvedPrompt)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        {copiedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                        <span>{copiedKey === 'astra_main' ? 'Copié' : 'Copier'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingTarget({ kind: 'main' });
+                          setEditDraft(solvedPrompt);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        <span>Modifier</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => selectElementText(mainPromptElRef.current)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        <TextSelect className="h-3.5 w-3.5" />
+                        <span>Sélectionner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSharePrompt('astra_main', solvedPrompt)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                      >
+                        {sharedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                        <span>{sharedKey === 'astra_main' ? 'Partagé' : 'Partager'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Primary Step-by-Step Solution */}
@@ -826,29 +978,131 @@ export const GauthFusionView = memo(function GauthFusionView({
                 {/* Follow-up Q&A */}
                 {(messages.slice(2).length > 0 || followUpStream !== null) && (
                   <div className="space-y-3">
-                    {messages.slice(2).map((m) => (
-                      <div
-                        key={m.id}
-                        className={`rounded-2xl p-4 text-[14.5px] ${
-                          m.role === 'user'
-                            ? 'ml-auto max-w-[82%] bg-[#F4F4F4] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]'
-                            : 'border border-black/10 bg-white text-[#0D0D0D] dark:border-white/10 dark:bg-[#2A2A2A] dark:text-[#ECECEC]'
-                        }`}
-                      >
-                        {m.role === 'user' ? (
-                          <p>{m.content}</p>
-                        ) : (
-                          <>
-                            <MarkdownRenderer content={m.content} />
-                            <div className="mt-2 text-[11.5px] tabular-nums text-[#8E8E8E]">
-                              <time dateTime={new Date(m.createdAt).toISOString()}>
-                                {formatResponseDateTime(m.createdAt, profile.language)}
-                              </time>
+                    {messages.slice(2).map((m, relIdx) => {
+                      const fullIdx = relIdx + 2;
+                      const isEditingThis =
+                        editingTarget?.kind === 'followup' && editingTarget.index === fullIdx;
+                      return m.role === 'user' ? (
+                        <div key={m.id} className="group ml-auto max-w-[82%]">
+                          {isEditingThis ? (
+                            <div className="min-w-[260px] rounded-2xl border border-black/10 bg-[#F4F4F4] p-3 dark:border-white/10 dark:bg-[#303030]">
+                              <textarea
+                                value={editDraft}
+                                onChange={(e) => setEditDraft(e.target.value)}
+                                rows={3}
+                                className="w-full resize-none bg-transparent text-[14.5px] text-[#0D0D0D] focus:outline-none dark:text-[#ECECEC]"
+                              />
+                              <div className="mt-2 flex justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingTarget(null)}
+                                  className="rounded-full px-3 py-1 text-xs hover:bg-black/5 dark:hover:bg-white/10"
+                                >
+                                  Annuler
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={solving || !editDraft.trim()}
+                                  onClick={() => {
+                                    const nextText = editDraft.trim();
+                                    if (!nextText) return;
+                                    setEditingTarget(null);
+                                    void runSolve(nextText, true, messages.slice(0, fullIdx));
+                                  }}
+                                  className="rounded-full bg-[#10A37F] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                                >
+                                  Envoyer
+                                </button>
+                              </div>
                             </div>
-                          </>
-                        )}
-                      </div>
-                    ))}
+                          ) : (
+                            <>
+                              <div className="rounded-2xl bg-[#F4F4F4] p-4 text-[14.5px] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
+                                <p
+                                  ref={(el) => {
+                                    followUpTextRefs.current[m.id] = el;
+                                  }}
+                                  className="select-text whitespace-pre-wrap break-words"
+                                >
+                                  {m.content}
+                                </p>
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 text-[11.5px] text-[#8E8E8E] opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyPrompt(m.id, m.content)}
+                                  aria-label="Copier"
+                                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                                >
+                                  {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                                  <span className="hidden sm:inline">{copiedKey === m.id ? 'Copié' : 'Copier'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingTarget({ kind: 'followup', index: fullIdx });
+                                    setEditDraft(m.content);
+                                  }}
+                                  aria-label="Modifier"
+                                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">Modifier</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => selectElementText(followUpTextRefs.current[m.id])}
+                                  aria-label="Sélectionner"
+                                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                                >
+                                  <TextSelect className="h-3.5 w-3.5" />
+                                  <span className="hidden sm:inline">Sélectionner</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSharePrompt(m.id, m.content)}
+                                  aria-label="Partager"
+                                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                                >
+                                  {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                                  <span className="hidden sm:inline">{sharedKey === m.id ? 'Partagé' : 'Partager'}</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ) : (
+                        <div
+                          key={m.id}
+                          className="rounded-2xl border border-black/10 bg-white p-4 text-[14.5px] text-[#0D0D0D] dark:border-white/10 dark:bg-[#2A2A2A] dark:text-[#ECECEC]"
+                        >
+                          <MarkdownRenderer content={m.content} />
+                          <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] tabular-nums text-[#8E8E8E]">
+                            <time dateTime={new Date(m.createdAt).toISOString()}>
+                              {formatResponseDateTime(m.createdAt, profile.language)}
+                            </time>
+                            <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPrompt(m.id, m.content)}
+                                title="Copier"
+                                className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                              >
+                                {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSharePrompt(m.id, m.content)}
+                                title="Partager"
+                                className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                              >
+                                {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                     {followUpStream !== null && (
                       <div className="rounded-2xl border border-black/10 bg-white p-4 text-[14.5px] text-[#0D0D0D] dark:border-white/10 dark:bg-[#2A2A2A] dark:text-[#ECECEC]">
                         {followUpStream ? (
