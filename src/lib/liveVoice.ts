@@ -16,6 +16,7 @@ export interface LiveVoiceOptions {
   language: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   customInstructions?: string;
+  prewarmedStream?: MediaStream | null;
   onStatus: (status: LiveVoiceStatus, errorMessage?: string) => void;
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
@@ -114,14 +115,20 @@ export class LiveVoiceController {
 
   private wsReady = false;
   private micReady = false;
+  private ownsMediaStream = false;
+  private retryCount = 0;
+  private retryTimer: number | null = null;
+  private hadReady = false;
 
   public async connect(): Promise<void> {
     this.stopped = false;
     this.wsReady = false;
     this.micReady = false;
+    this.hadReady = false;
+    this.retryCount = 0;
     this.opts.onStatus('connecting');
 
-    // Start WebSocket immediately in parallel with AudioContext / mic capture (no waterfall wait).
+    // Start AudioContext & mic capture in parallel with WebSocket (no waterfall wait).
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     this.inputCtx = new AudioCtx();
     try {
@@ -132,18 +139,31 @@ export class LiveVoiceController {
     void this.inputCtx.resume().catch(() => {});
     void this.outputCtx.resume().catch(() => {});
 
-    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const wsUrl = `${proto}://${window.location.host}/api/live`;
-    const ws = new WebSocket(wsUrl);
-    this.ws = ws;
-
     this.decayTimer = window.setInterval(() => {
       this.lastOutputLevel *= 0.8;
       this.lastInputLevel *= 0.8;
       this.opts.onLevels(this.lastInputLevel, this.lastOutputLevel);
     }, 40);
 
+    this.openSocket();
+
     const micPromise = (async () => {
+      const prewarmed = this.opts.prewarmedStream;
+      const hasLivePrewarmed =
+        Boolean(prewarmed) &&
+        prewarmed!.getAudioTracks().some((t) => t.readyState === 'live');
+
+      if (hasLivePrewarmed && prewarmed) {
+        this.mediaStream = prewarmed;
+        this.ownsMediaStream = false;
+        this.micReady = true;
+        if (this.wsReady) {
+          this.startMicStreaming();
+          this.opts.onStatus(this.muted ? 'muted' : 'listening');
+        }
+        return true;
+      }
+
       if (!navigator.mediaDevices?.getUserMedia) {
         this.opts.onStatus(
           'error',
@@ -160,6 +180,7 @@ export class LiveVoiceController {
             channelCount: 1,
           },
         });
+        this.ownsMediaStream = true;
         if (this.stopped) {
           this.cleanup();
           return false;
@@ -174,16 +195,56 @@ export class LiveVoiceController {
         if (!this.stopped) {
           const msg =
             err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError'
-              ? 'Micro bloqué par le navigateur. Autorisez-le dans la barre d’adresse.'
-              : 'Microphone inaccessible.';
+              ? 'Accès au micro bloqué. Cliquez sur l’icône de cadenas/réglages dans la barre d’adresse (ou Paramètres Android → Applications → TDBG AI → Micro) puis choisissez « Autoriser ».'
+              : 'Microphone inaccessible sur cet appareil.';
           this.opts.onStatus('error', msg);
         }
         return false;
       }
     })();
 
+    await micPromise;
+  }
+
+  private scheduleReconnect(reason?: string): void {
+    if (this.stopped) return;
+    if (this.retryCount < 2) {
+      this.retryCount += 1;
+      this.wsReady = false;
+      this.opts.onStatus('connecting');
+      if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+      this.retryTimer = window.setTimeout(() => {
+        this.retryTimer = null;
+        if (!this.stopped) this.openSocket();
+      }, 350 * this.retryCount);
+      return;
+    }
+    this.opts.onStatus('error', reason || 'Connexion vocale interrompue. Appuyez sur Réessayer.');
+  }
+
+  private openSocket(): void {
+    if (this.stopped) return;
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsUrl = `${proto}://${window.location.host}/api/live`;
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+    let failedThisSocket = false;
+
     ws.onopen = () => {
-      if (this.stopped) {
+      if (this.stopped || this.ws !== ws) {
         ws.close();
         return;
       }
@@ -192,14 +253,14 @@ export class LiveVoiceController {
           type: 'setup',
           voiceName: this.opts.voiceName,
           language: this.opts.language,
-          history: this.opts.history.slice(-8),
+          history: this.opts.history.slice(-20),
           customInstructions: this.opts.customInstructions || '',
         })
       );
     };
 
     ws.onmessage = (event) => {
-      if (this.stopped) return;
+      if (this.stopped || this.ws !== ws) return;
       let msg: any;
       try {
         msg = JSON.parse(event.data);
@@ -209,6 +270,8 @@ export class LiveVoiceController {
 
       if (msg.type === 'ready') {
         this.wsReady = true;
+        this.hadReady = true;
+        this.retryCount = 0;
         if (this.micReady) {
           this.startMicStreaming();
           this.opts.onStatus(this.muted ? 'muted' : 'listening');
@@ -230,27 +293,39 @@ export class LiveVoiceController {
           this.opts.onStatus(this.muted ? 'muted' : 'listening');
         }
       } else if (msg.type === 'error') {
-        this.opts.onStatus('error', msg.message || 'Erreur de connexion vocale.');
+        failedThisSocket = true;
+        if (!this.hadReady && this.retryCount < 2) {
+          this.scheduleReconnect(msg.message);
+        } else {
+          this.opts.onStatus('error', msg.message || 'Erreur de connexion vocale.');
+        }
       } else if (msg.type === 'closed') {
         if (!this.stopped) {
-          this.opts.onStatus('closed');
+          if (!this.hadReady && this.retryCount < 2) {
+            this.scheduleReconnect();
+          } else {
+            this.opts.onStatus('closed');
+          }
         }
       }
     };
 
     ws.onerror = () => {
-      if (!this.stopped) {
-        this.opts.onStatus('error', 'Connexion vocale interrompue.');
-      }
+      if (this.stopped || this.ws !== ws) return;
+      failedThisSocket = true;
+      this.scheduleReconnect('Connexion vocale interrompue.');
     };
 
     ws.onclose = () => {
-      if (!this.stopped) {
+      if (this.stopped || this.ws !== ws) return;
+      if (!failedThisSocket && !this.hadReady) {
+        this.scheduleReconnect('Connexion vocale interrompue.');
+        return;
+      }
+      if (!failedThisSocket) {
         this.cleanup();
       }
     };
-
-    await micPromise;
   }
 
   private startMicStreaming(): void {
@@ -370,6 +445,10 @@ export class LiveVoiceController {
   }
 
   private cleanup(): void {
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     if (this.decayTimer !== null) {
       window.clearInterval(this.decayTimer);
       this.decayTimer = null;
@@ -391,14 +470,21 @@ export class LiveVoiceController {
     this.sourceNode = null;
 
     if (this.mediaStream) {
-      for (const track of this.mediaStream.getTracks()) {
-        track.stop();
+      if (this.ownsMediaStream) {
+        for (const track of this.mediaStream.getTracks()) {
+          track.stop();
+        }
       }
       this.mediaStream = null;
+      this.ownsMediaStream = false;
     }
 
     if (this.ws) {
       try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
         this.ws.close();
       } catch {
         // Ignore

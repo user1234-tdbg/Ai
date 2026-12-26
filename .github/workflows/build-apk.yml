@@ -44,6 +44,23 @@ jobs:
       - name: Generate Android project
         run: npx cap add android
 
+      - name: Enable microphone permissions in AndroidManifest.xml
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(p, "utf8");
+            const additions = [
+              "    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
+              "    <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />",
+              "    <uses-feature android:name=\"android.hardware.microphone\" android:required=\"false\" />"
+            ].filter((line) => !xml.includes(line.trim()));
+            if (additions.length) {
+              xml = xml.replace("</manifest>", additions.join("\n") + "\n</manifest>");
+              fs.writeFileSync(p, xml, "utf8");
+            }
+          '
+
       - name: Sync web app into Android project
         run: npx cap sync android
 

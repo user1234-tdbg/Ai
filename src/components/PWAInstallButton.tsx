@@ -77,7 +77,7 @@ export function OfflineIndicator() {
   return (
     <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-full bg-amber-500 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg">
       <WifiOff className="h-3.5 w-3.5" />
-      <span>Mode hors ligne — les réponses IA nécessitent une connexion.</span>
+      <span>Hors ligne — vos messages seront envoyés automatiquement dès la reconnexion.</span>
     </div>
   );
 }

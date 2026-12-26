@@ -3,14 +3,18 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "DM Sans", system-ui, sans-serif;
-  --font-sans: "DM Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: ui-sans-serif, -apple-system, system-ui, "Segoe UI", "Inter", Roboto, Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-sans: ui-sans-serif, -apple-system, system-ui, "Segoe UI", "Inter", Roboto, Helvetica, "Apple Color Emoji", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "JetBrains Mono", "Liberation Mono", "Courier New", monospace;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 
   /* Minimal ChatGPT-style scrollbars */
@@ -50,72 +54,108 @@
   animation: gptBlink 0.9s ease-in-out infinite;
 }
 
-/* Clean, airy ChatGPT Markdown prose */
+/* Exact ChatGPT Markdown prose typography, scale & spacing */
 .tdbg-prose {
-  font-size: 0.96875rem; /* 15.5px */
-  line-height: 1.7;
-  overflow-wrap: anywhere;
+  font-size: 1rem; /* 16px */
+  line-height: 1.72;
+  letter-spacing: 0;
+  overflow-wrap: break-word;
+  word-break: normal;
   color: inherit;
 }
 .tdbg-prose > * + * {
-  margin-top: 0.8rem;
+  margin-top: 1.15em;
+}
+.tdbg-prose > :first-child {
+  margin-top: 0;
+}
+.tdbg-prose > :last-child {
+  margin-bottom: 0;
+}
+.tdbg-prose strong {
+  font-weight: 600;
 }
 .tdbg-prose h1, .tdbg-prose h2, .tdbg-prose h3, .tdbg-prose h4 {
   font-weight: 600;
-  letter-spacing: -0.015em;
-  margin-top: 1.35rem;
-  margin-bottom: 0.45rem;
-  line-height: 1.35;
+  letter-spacing: -0.02em;
+  margin-top: 1.6rem;
+  margin-bottom: 0.6rem;
+  line-height: 1.333;
 }
-.tdbg-prose h1 { font-size: 1.35rem; }
-.tdbg-prose h2 { font-size: 1.18rem; }
-.tdbg-prose h3 { font-size: 1.04rem; }
+.tdbg-prose h1 { font-size: 1.5rem; line-height: 2rem; } /* 24px / 32px */
+.tdbg-prose h2 { font-size: 1.25rem; line-height: 1.75rem; } /* 20px / 28px */
+.tdbg-prose h3 { font-size: 1.0625rem; line-height: 1.625rem; } /* 17px / 26px */
+.tdbg-prose h4 { font-size: 1rem; line-height: 1.5rem; } /* 16px / 24px */
 .tdbg-prose ul {
   list-style-type: disc;
-  padding-left: 1.4rem;
+  padding-left: 1.625rem;
 }
 .tdbg-prose ol {
   list-style-type: decimal;
-  padding-left: 1.4rem;
+  padding-left: 1.625rem;
+}
+.tdbg-prose ul ul, .tdbg-prose ol ul {
+  list-style-type: circle;
+  margin-top: 0.4rem;
+}
+.tdbg-prose li {
+  padding-left: 0.25rem;
 }
 .tdbg-prose li + li {
-  margin-top: 0.35rem;
+  margin-top: 0.45rem;
 }
 .tdbg-prose li::marker {
-  color: #8e8e8e;
+  color: currentColor;
+  opacity: 0.65;
 }
 .tdbg-prose blockquote {
-  padding: 0.55rem 0.95rem;
-  border-radius: 0.5rem;
-  background: rgba(142, 142, 142, 0.1);
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 3px solid rgba(142, 142, 142, 0.35);
+  color: inherit;
+  opacity: 0.92;
 }
 .tdbg-prose table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.875rem;
-  margin: 1rem 0;
-  overflow-x: auto;
-  display: block;
+  font-size: 0.9rem; /* 14.4px */
+  line-height: 1.5;
+  margin: 0;
+}
+.tdbg-prose .tdbg-table thead {
+  background: rgba(0, 0, 0, 0.04);
+}
+.dark .tdbg-prose .tdbg-table thead {
+  background: rgba(255, 255, 255, 0.06);
 }
 .tdbg-prose th, .tdbg-prose td {
-  padding: 0.55rem 0.8rem;
-  border: 1px solid rgba(142, 142, 142, 0.24);
+  padding: 0.65rem 0.95rem;
+  border-bottom: 1px solid rgba(142, 142, 142, 0.22);
+  border-right: 1px solid rgba(142, 142, 142, 0.14);
   text-align: left;
+  vertical-align: middle;
   font-variant-numeric: tabular-nums;
 }
+.tdbg-prose th:last-child, .tdbg-prose td:last-child {
+  border-right: none;
+}
+.tdbg-prose tbody tr:last-child td {
+  border-bottom: none;
+}
 .tdbg-prose th {
-  background: rgba(142, 142, 142, 0.1);
   font-weight: 600;
+  border-bottom: 1px solid rgba(142, 142, 142, 0.35);
+  white-space: nowrap;
 }
 .tdbg-prose a {
   color: #10a37f;
   text-decoration: underline;
+  text-decoration-thickness: 1px;
   text-underline-offset: 2px;
 }
 .tdbg-prose hr {
   border: none;
-  border-top: 1px solid rgba(142, 142, 142, 0.22);
-  margin: 1.15rem 0;
+  border-top: 1px solid rgba(142, 142, 142, 0.2);
+  margin: 1.75rem 0;
 }
 
 /* Smooth ChatGPT-style Live Voice Orb animations */
@@ -141,25 +181,90 @@
   animation: voiceBreathe 3.6s ease-in-out infinite;
 }
 
-/* Crisp French BAC exam style math, physics & chemistry equations (KaTeX) */
-.tdbg-prose .katex {
-  font-size: 1.04em;
+/* ChatGPT-identical clean math, physics & chemistry equations (KaTeX) */
+.tdbg-prose .katex,
+.tdbg-math .katex {
+  font-size: 1.06em;
+  line-height: 1.25;
   color: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: nowrap;
 }
-.tdbg-prose .katex-display {
-  margin: 0.9rem 0;
-  padding: 0.75rem 1rem;
-  border-radius: 0.75rem;
-  background: rgba(142, 142, 142, 0.08);
+.tdbg-prose .katex-display,
+.tdbg-math .katex-display {
+  display: block;
+  margin: 1.15rem 0;
+  padding: 0.25rem 0.15rem;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  text-align: center;
   overflow-x: auto;
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
-.dark .tdbg-prose .katex-display {
-  background: rgba(255, 255, 255, 0.05);
+.tdbg-math .katex-display {
+  margin: 0.45rem 0;
+}
+.tdbg-prose .katex-display > .katex,
+.tdbg-math .katex-display > .katex {
+  display: inline-block;
+  text-align: center;
+  white-space: nowrap;
+  font-size: 1.1em;
+}
+.tdbg-prose .katex-display > .katex > .katex-html,
+.tdbg-math .katex-display > .katex > .katex-html {
+  display: block;
+  text-align: center;
+}
+.tdbg-prose .katex .katex-error,
+.tdbg-math .katex .katex-error {
+  color: inherit !important;
+  font-family: inherit;
+}
+.tdbg-prose .katex .stretchy,
+.tdbg-math .katex .stretchy {
+  color: inherit;
+}
+.tdbg-prose .katex .boxed,
+.tdbg-prose .katex .fbox,
+.tdbg-math .katex .boxed,
+.tdbg-math .katex .fbox {
+  border-color: currentColor;
+}
+.tdbg-prose .katex .mtable .hline,
+.tdbg-prose .katex .mtable .hdashline,
+.tdbg-prose .katex .mtable .katex-hline,
+.tdbg-prose .katex .mtable .katex-hdashline,
+.tdbg-math .katex .mtable .hline,
+.tdbg-math .katex .mtable .hdashline,
+.tdbg-math .katex .mtable .katex-hline,
+.tdbg-math .katex .mtable .katex-hdashline {
+  border-bottom-color: currentColor;
+  opacity: 0.78;
+}
+.tdbg-prose .katex .mtable .vertical-separator,
+.tdbg-math .katex .mtable .vertical-separator {
+  border-right-color: currentColor;
+  opacity: 0.78;
+}
+.tdbg-prose .katex .mtable .col-align-c,
+.tdbg-prose .katex .mtable .col-align-l,
+.tdbg-prose .katex .mtable .col-align-r,
+.tdbg-math .katex .mtable .col-align-c,
+.tdbg-math .katex .mtable .col-align-l,
+.tdbg-math .katex .mtable .col-align-r {
+  padding-top: 0.12em;
+  padding-bottom: 0.12em;
+}
+.tdbg-prose p > .katex-display {
+  margin: 0.9rem 0;
 }
 
-/* Smooth 3-second startup splash progress bar */
+/* Smooth 3-second startup splash progress bar & illuminated animations */
 @keyframes splashProgress {
   0% { transform: scaleX(0); }
   100% { transform: scaleX(1); }
@@ -169,4 +274,124 @@
   animation: splashProgress 2.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes splashKenBurns {
+  0% { transform: scale(1); }
+  100% { transform: scale(1.08); }
+}
+.splash-ken-burns {
+  animation: splashKenBurns 3.2s ease-out forwards;
+}
 
+@keyframes splashPhraseIn {
+  0% { opacity: 0; transform: translateY(10px) scale(0.97); filter: blur(4px); }
+  20% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  80% { opacity: 1; transform: translateY(0) scale(1); filter: blur(0); }
+  100% { opacity: 0; transform: translateY(-8px) scale(1.02); filter: blur(2px); }
+}
+.splash-phrase {
+  animation: splashPhraseIn 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  text-shadow: 0 0 22px rgba(56, 189, 248, 0.65), 0 0 44px rgba(16, 185, 129, 0.45);
+}
+
+/* Animated TDBG ALPHA humanoid robot mascot hovering gracefully across all pages */
+@keyframes companionFloat {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  25% { transform: translateY(-5px) rotate(-1.5deg); }
+  50% { transform: translateY(-9px) rotate(0deg); }
+  75% { transform: translateY(-4px) rotate(1.5deg); }
+}
+.companion-float {
+  animation: companionFloat 3.6s ease-in-out infinite;
+}
+
+@keyframes companionBlink {
+  0%, 42%, 47%, 100% { transform: scaleY(1); }
+  44.5% { transform: scaleY(0.1); }
+}
+.companion-eye {
+  transform-origin: center;
+  animation: companionBlink 4.1s ease-in-out infinite;
+}
+
+@keyframes companionPulseFast {
+  0%, 100% { transform: translateY(0px) scale(1) rotate(-2deg); }
+  50% { transform: translateY(-7px) scale(1.07) rotate(2deg); }
+}
+.companion-active {
+  animation: companionPulseFast 0.95s ease-in-out infinite;
+}
+
+@keyframes alphaWaveHand {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-18deg); }
+  50% { transform: rotate(10deg); }
+  75% { transform: rotate(-14deg); }
+}
+.alpha-wave {
+  transform-origin: 48px 54px;
+  animation: alphaWaveHand 2.4s ease-in-out infinite;
+}
+.companion-active .alpha-wave {
+  animation-duration: 0.7s;
+}
+
+@keyframes alphaSparkle {
+  0%, 100% { opacity: 0.25; transform: scale(0.75) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.2) rotate(18deg); }
+}
+.alpha-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: alphaSparkle 2.2s ease-in-out infinite;
+}
+.alpha-sparkle-delay {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: alphaSparkle 2.8s ease-in-out 0.9s infinite;
+}
+
+@keyframes alphaPomBob {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(1.5px, -2.5px); }
+}
+.alpha-pom {
+  animation: alphaPomBob 2.6s ease-in-out infinite;
+}
+
+/* Sleek TDBG image generation shimmer & smooth reveal */
+@keyframes tdbgShimmerMove {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.tdbg-image-skeleton {
+  background: linear-gradient(
+    115deg,
+    rgba(16, 185, 129, 0.12) 0%,
+    rgba(56, 189, 248, 0.22) 28%,
+    rgba(168, 85, 247, 0.16) 50%,
+    rgba(245, 158, 11, 0.18) 72%,
+    rgba(16, 185, 129, 0.12) 100%
+  );
+  background-size: 240% 240%;
+  animation: tdbgShimmerMove 3.2s linear infinite;
+}
+
+@keyframes tdbgImageReveal {
+  0% { opacity: 0; transform: scale(0.975); filter: blur(6px); }
+  100% { opacity: 1; transform: scale(1); filter: blur(0); }
+}
+.tdbg-image-reveal {
+  animation: tdbgImageReveal 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Subtle animated ambient glow orbs decorating pages */
+@keyframes tdbgAmbientDrift {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(18px, -16px, 0) scale(1.08); }
+}
+.tdbg-ambient-orb {
+  animation: tdbgAmbientDrift 11s ease-in-out infinite;
+}
+.tdbg-ambient-orb-alt {
+  animation: tdbgAmbientDrift 14s ease-in-out 2s reverse infinite;
+}

@@ -17,7 +17,9 @@ import {
   getGeminiClient,
   getLiveGeminiClient,
   getProviderCatalog,
+  TDBG_FOUNDATION_REPLY,
   isAnthropicConfigured,
+  isConfidentialArchitectureQuery,
   isGeminiConfigured,
   isOpenAIConfigured,
   routeExpertMode,
@@ -27,7 +29,12 @@ import {
   type NormalizedAttachment,
   type NormalizedMessage,
 } from './server/providers.ts';
-import { extractFileContent } from './server/extractors.ts';
+import {
+  extractFileContent,
+  UserFacingFileError,
+  extractFileContent,
+  UserFacingFileError,
+} from './server/extractors.ts';
 import type {
   ModelEngineId,
   ResponseStyle,
@@ -40,13 +47,15 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
+app.set('trust proxy', 1);
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '20mb' }));
+app.use(express.json({ limit: '50mb' }));
 
 // Lightweight per-IP sliding window rate limiter for API routes
 const rateBucket = new Map<string, number[]>();
 const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_REQUESTS = 45;
+const RATE_MAX_REQUESTS = 120;
 
 // Periodically evict expired entries so rateBucket never grows unbounded
 const rateCleanupTimer = setInterval(() => {
@@ -90,10 +99,10 @@ function sanitizeMessages(raw: unknown): NormalizedMessage[] {
         typeof (m as any).content === 'string' &&
         ((m as any).role === 'user' || (m as any).role === 'assistant')
     )
-    .slice(-18)
+    .slice(-120)
     .map((m) => ({
       role: m.role as 'user' | 'assistant',
-      content: m.content.slice(0, 20000),
+      content: m.content.slice(0, 60_000),
     }));
 }
 
@@ -101,36 +110,132 @@ function sanitizeAttachments(raw: unknown): NormalizedAttachment[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((a) => Boolean(a) && typeof a === 'object' && typeof (a as any).name === 'string')
-    .slice(0, 5)
+    .slice(0, 12)
     .map((a: any) => ({
       name: String(a.name).slice(0, 200),
       mimeType: typeof a.mimeType === 'string' ? a.mimeType.slice(0, 120) : 'application/octet-stream',
       dataBase64:
-        typeof a.dataBase64 === 'string' && a.dataBase64.length <= 14_000_000
+        typeof a.dataBase64 === 'string' && a.dataBase64.length <= 20_000_000
           ? a.dataBase64
           : undefined,
       extractedText:
-        typeof a.extractedText === 'string' ? a.extractedText.slice(0, 35000) : undefined,
+        typeof a.extractedText === 'string' ? a.extractedText.slice(0, 120_000) : undefined,
     }));
 }
 
 function formatUpstreamError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (/API_KEY_INVALID|403|PERMISSION_DENIED/i.test(msg)) {
-    return 'Clé API invalide ou non autorisée. Vérifiez la configuration dans Settings > Secrets.';
+    return 'Service temporairement indisponible. Veuillez réessayer dans un instant.';
   }
   if (/RESOURCE_EXHAUSTED|429/i.test(msg)) {
-    return 'Quota API temporairement atteint (429). Réessayez dans un instant ou vérifiez votre forfait API.';
+    return 'TDBG AI est très sollicité en ce moment. Patientez quelques secondes avant de réessayer.';
+  }
+  if (/413|payload too large|request entity too large/i.test(msg)) {
+    return 'Les fichiers joints sont trop volumineux au total. Réduisez le nombre de PDF ou de photos.';
+  }
+  if (/timeout|DEADLINE_EXCEEDED|ETIMEDOUT|aborted/i.test(msg)) {
+    return 'La génération a pris trop de temps. Réessayez dans un instant.';
   }
   if (/NOT_FOUND|404/i.test(msg)) {
-    return 'Modèle distant introuvable (404). Vérifiez la disponibilité du fournisseur.';
+    return 'Service temporairement indisponible. Veuillez réessayer dans un instant.';
   }
-  return msg.slice(0, 280) || 'Erreur inattendue lors de la génération.';
+  return 'Une erreur est survenue lors de la génération. Veuillez réessayer.';
+}
+
+function safeParseJsonObject(raw: string): Record<string, any> | null {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  if (!cleaned) return null;
+
+  const candidates: string[] = [cleaned];
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
+  }
+
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Repair unescaped LaTeX backslashes and stray control chars inside JSON strings
+      try {
+        const repaired = cand
+          .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ')
+          .replace(/\\(?!["\\/bfnrtu])/g, '\\\\');
+        const parsed = JSON.parse(repaired);
+        if (parsed && typeof parsed === 'object') return parsed;
+      } catch {
+        // Try next candidate
+      }
+    }
+  }
+  return null;
+}
+
+async function generateStructuredJsonWithResilience(opts: {
+  prompt: string;
+  systemInstruction: string;
+  schema: Record<string, any>;
+  validate: (obj: Record<string, any>) => any | null;
+}): Promise<any> {
+  const ai = getGeminiClient();
+  if (!ai) {
+    throw new Error('Service temporairement indisponible.');
+  }
+
+  const attempts: Array<{ model: string; level: ThinkingLevel; useSchema: boolean }> = [
+    { model: GEMINI_FAST_MODEL, level: 'minimal', useSchema: true },
+    { model: GEMINI_FAST_MODEL, level: 'low', useSchema: true },
+    { model: GEMINI_FAST_MODEL, level: 'minimal', useSchema: false },
+  ];
+
+  let lastErr: unknown = null;
+  for (let i = 0; i < attempts.length; i++) {
+    const cfg = attempts[i];
+    try {
+      const interaction = await ai.interactions.create({
+        model: cfg.model,
+        input: cfg.useSchema
+          ? opts.prompt
+          : `${opts.prompt}\n\nRéponds UNIQUEMENT par un objet JSON valide sans texte autour ni balise markdown.`,
+        system_instruction: `${opts.systemInstruction} Évite les antislashs non échappés dans les chaînes JSON (écris par exemple x^2, sqrt(x), Δ, ≥, → ou échappe correctement \\\\).`,
+        generation_config: { thinking_level: cfg.level },
+        store: false,
+        ...(cfg.useSchema
+          ? {
+              response_format: {
+                type: 'text',
+                mime_type: 'application/json',
+                schema: opts.schema,
+              },
+            }
+          : {}),
+      });
+      const parsed = safeParseJsonObject(interaction.output_text || '');
+      if (parsed) {
+        const normalized = opts.validate(parsed);
+        if (normalized) return normalized;
+      }
+      lastErr = new Error('Format de réponse incomplet.');
+    } catch (err) {
+      lastErr = err;
+    }
+    if (i < attempts.length - 1) {
+      await new Promise((r) => setTimeout(r, 250 * (i + 1)));
+    }
+  }
+  throw lastErr || new Error('Impossible de générer le contenu structuré.');
 }
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, gemini: isGeminiConfigured(), openai: isOpenAIConfigured(), anthropic: isAnthropicConfigured() });
+  res.json({ ok: true, ready: isGeminiConfigured() || isOpenAIConfigured() || isAnthropicConfigured() });
 });
 
 // Live honest model catalog
@@ -145,8 +250,8 @@ app.post('/api/files/extract', async (req, res) => {
     if (typeof name !== 'string' || typeof dataBase64 !== 'string' || dataBase64.length === 0) {
       return res.status(400).json({ error: 'Fichier invalide ou vide.' });
     }
-    if (dataBase64.length > 14_000_000) {
-      return res.status(413).json({ error: 'Le fichier dépasse la limite maximale (10 Mo).' });
+    if (dataBase64.length > 20_000_000) {
+      return res.status(413).json({ error: 'Le fichier dépasse la limite maximale (15 Mo).' });
     }
     const result = await extractFileContent({
       name: name.slice(0, 200),
@@ -156,6 +261,9 @@ app.post('/api/files/extract', async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('[TDBG] File extract error:', err);
+    if (err instanceof UserFacingFileError) {
+      return res.status(422).json({ error: err.message });
+    }
     res.status(422).json({
       error: 'Impossible de lire ce fichier. Essayez un PDF, image, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) ou texte.',
     });
@@ -193,7 +301,7 @@ app.post('/api/chat', async (req, res) => {
   const requestedMode = String(modelId) as ModelEngineId;
   const effectiveMode: ModelEngineId =
     requestedMode === 'auto'
-      ? routeExpertMode(lastUserPrompt, attachments.length > 0)
+      ? routeExpertMode(lastUserPrompt, attachments.length > 0, attachments)
       : requestedMode;
 
   req.socket?.setNoDelay?.(true);
@@ -212,6 +320,19 @@ app.post('/api/chat', async (req, res) => {
   });
 
   try {
+    if (isConfidentialArchitectureQuery(lastUserPrompt)) {
+      writeSSE(res, 'meta', {
+        effectiveMode: 'auto',
+        resolvedModelName: 'TDBG AI',
+        providerLabel: 'TDBG FOUNDATION',
+        fallbackNotice: '',
+        webSearchActive: false,
+      });
+      writeSSE(res, 'delta', { text: TDBG_FOUNDATION_REPLY });
+      writeSSE(res, 'done', { ok: true });
+      return res.end();
+    }
+
     const systemInstruction = buildSystemInstruction({
       mode: effectiveMode,
       style: safeStyle,
@@ -226,54 +347,48 @@ app.post('/api/chat', async (req, res) => {
 
     let usedProvider: 'gemini' | 'openai' | 'anthropic' = 'gemini';
     let fallbackNotice = '';
-    let resolvedModelName = modeInfo?.name || 'Google Gemini';
-    const useDeepGemini =
-      enableSearch || safeLevel === 'medium' || safeLevel === 'high';
-    const selectedGeminiModel = useDeepGemini ? GEMINI_MODEL : GEMINI_FAST_MODEL;
-    let providerLabel = selectedGeminiModel;
+    let resolvedModelName = modeInfo?.name || 'TDBG AI';
+    const selectedGeminiModel = GEMINI_FAST_MODEL;
+    let providerLabel = 'TDBG Core';
 
     if (effectiveMode === 'openai') {
       if (isOpenAIConfigured()) {
         usedProvider = 'openai';
-        resolvedModelName = 'OpenAI GPT';
-        providerLabel = 'gpt-4o-mini';
+        resolvedModelName = 'TDBG Généraliste';
+        providerLabel = 'TDBG Engine';
       } else if (autoFallback && isGeminiConfigured()) {
         usedProvider = 'gemini';
-        resolvedModelName = 'Google Gemini (repli)';
-        providerLabel = selectedGeminiModel;
-        fallbackNotice =
-          'Clé OPENAI_API_KEY non configurée sur le serveur. Bascule automatique vers Google Gemini.';
+        resolvedModelName = 'TDBG AI';
+        providerLabel = 'TDBG Core';
       } else {
         writeSSE(res, 'error', {
-          error: 'OpenAI GPT n’est pas encore connecté (variable OPENAI_API_KEY absente côté serveur). Activez la bascule automatique ou sélectionnez Google Gemini.',
+          error: 'Ce mode est temporairement indisponible. Sélectionnez TDBG AI.',
         });
         return res.end();
       }
     } else if (effectiveMode === 'anthropic') {
       if (isAnthropicConfigured()) {
         usedProvider = 'anthropic';
-        resolvedModelName = 'Anthropic Claude';
-        providerLabel = 'claude-3-5-sonnet-latest';
+        resolvedModelName = 'TDBG Analytique';
+        providerLabel = 'TDBG Engine';
       } else if (autoFallback && isGeminiConfigured()) {
         usedProvider = 'gemini';
-        resolvedModelName = 'Google Gemini (repli)';
-        providerLabel = selectedGeminiModel;
-        fallbackNotice =
-          'Clé ANTHROPIC_API_KEY non configurée sur le serveur. Bascule automatique vers Google Gemini.';
+        resolvedModelName = 'TDBG AI';
+        providerLabel = 'TDBG Core';
       } else {
         writeSSE(res, 'error', {
-          error: 'Anthropic Claude n’est pas encore connecté (variable ANTHROPIC_API_KEY absente côté serveur). Activez la bascule automatique ou sélectionnez Google Gemini.',
+          error: 'Ce mode est temporairement indisponible. Sélectionnez TDBG AI.',
         });
         return res.end();
       }
     } else if (requestedMode === 'auto') {
       resolvedModelName = modeInfo?.name === 'TDBG AI' || effectiveMode === 'gemini'
         ? 'TDBG AI'
-        : `TDBG AI · ${modeInfo?.name || 'Gemini'}`;
-      providerLabel = enableSearch ? `${GEMINI_MODEL} + Search` : selectedGeminiModel;
+        : `TDBG AI · ${modeInfo?.name || 'Standard'}`;
+      providerLabel = enableSearch ? 'TDBG Search' : 'TDBG Core';
     } else {
-      resolvedModelName = modeInfo?.name || 'Google Gemini';
-      providerLabel = enableSearch ? `${GEMINI_MODEL} + Search` : selectedGeminiModel;
+      resolvedModelName = modeInfo?.name || 'TDBG AI';
+      providerLabel = enableSearch ? 'TDBG Search' : 'TDBG Core';
     }
 
     writeSSE(res, 'meta', {
@@ -368,12 +483,19 @@ app.post('/api/fusion', async (req, res) => {
   const baseInstructions = customInstructions ? `\n\nConsignes utilisateur: ${String(customInstructions).slice(0, 1000)}` : '';
   const tasks: FusionTask[] = [];
 
-  // Slot 1: Real Gemini (Analytical / Deep reasoning)
+  if (isConfidentialArchitectureQuery(safePrompt)) {
+    writeSSE(res, 'synthesis_start', {});
+    writeSSE(res, 'synthesis_delta', { text: TDBG_FOUNDATION_REPLY });
+    writeSSE(res, 'done', { ok: true });
+    return res.end();
+  }
+
+  // Slot 1: Analytical engine
   if (isGeminiConfigured()) {
     tasks.push({
-      id: 'col-gemini-analytical',
-      engineName: 'Google Gemini (Analytique)',
-      providerLabel: useWebSearch ? GEMINI_MODEL : GEMINI_FAST_MODEL,
+      id: 'col-tdbg-analytical',
+      engineName: 'TDBG ASTRA (Analytique)',
+      providerLabel: 'TDBG Core',
       angle: 'Raisonnement structuré & rigueur technique',
       run: () =>
         generateGeminiOnce({
@@ -381,30 +503,30 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'low',
           useWebSearch: Boolean(useWebSearch),
-          systemInstruction: `Tu es le moteur analytique de TDBG ASTRA.2.0 de TDBG AI. Réponds en ${langLabel}. Concentre-toi sur la précision logique, les faits, la structure et les données vérifiables.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur analytique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Concentre-toi sur la précision logique, les faits, la structure et les données vérifiables.${baseInstructions}`,
         }),
     });
   }
 
-  // Slot 2: Real OpenAI if configured, else real Gemini Practical pass
+  // Slot 2: Practical pass
   if (isOpenAIConfigured()) {
     tasks.push({
-      id: 'col-openai',
-      engineName: 'OpenAI GPT',
-      providerLabel: 'gpt-4o-mini',
+      id: 'col-tdbg-practical',
+      engineName: 'TDBG ASTRA (Pragmatique)',
+      providerLabel: 'TDBG Core',
       angle: 'Synthèse directe & clarté opérationnelle',
       run: async () => ({
         text: await callOpenAIOnce({
           messages: [{ role: 'user', content: safePrompt }],
-          systemInstruction: `Tu es OpenAI GPT dans TDBG ASTRA.2.0 de TDBG AI. Réponds en ${langLabel} avec un plan clair, concret et actionnable.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel} avec un plan clair, concret et actionnable.${baseInstructions}`,
         }),
       }),
     });
   } else if (isGeminiConfigured()) {
     tasks.push({
-      id: 'col-gemini-practical',
-      engineName: 'Gemini (Pragmatique)',
-      providerLabel: GEMINI_FAST_MODEL,
+      id: 'col-tdbg-practical',
+      engineName: 'TDBG ASTRA (Pragmatique)',
+      providerLabel: 'TDBG Core',
       angle: 'Solutions concrètes & plan d’action',
       run: () =>
         generateGeminiOnce({
@@ -412,30 +534,30 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'minimal',
           useWebSearch: false,
-          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI. Réponds en ${langLabel}. Donne des étapes immédiatement applicables, des exemples concrets et des recommandations opérationnelles sans blabla.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Donne des étapes immédiatement applicables, des exemples concrets et des recommandations opérationnelles sans blabla.${baseInstructions}`,
         }),
     });
   }
 
-  // Slot 3: Real Anthropic Claude if configured, else real Gemini Critical pass
+  // Slot 3: Critical pass
   if (isAnthropicConfigured()) {
     tasks.push({
-      id: 'col-anthropic',
-      engineName: 'Anthropic Claude',
-      providerLabel: 'claude-3-5-sonnet-latest',
+      id: 'col-tdbg-critical',
+      engineName: 'TDBG ASTRA (Critique)',
+      providerLabel: 'TDBG Core',
       angle: 'Esprit critique, nuances & angles morts',
       run: async () => ({
         text: await callAnthropicOnce({
           messages: [{ role: 'user', content: safePrompt }],
-          systemInstruction: `Tu es Anthropic Claude dans TDBG ASTRA.2.0 de TDBG AI. Réponds en ${langLabel}. Apporte une analyse nuancée, identifie les limites, risques et alternatives intelligentes.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur critique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Apporte une analyse nuancée, identifie les limites, risques et alternatives intelligentes.${baseInstructions}`,
         }),
       }),
     });
   } else if (isGeminiConfigured()) {
     tasks.push({
-      id: 'col-gemini-critical',
-      engineName: 'Gemini (Critique)',
-      providerLabel: GEMINI_FAST_MODEL,
+      id: 'col-tdbg-critical',
+      engineName: 'TDBG ASTRA (Critique)',
+      providerLabel: 'TDBG Core',
       angle: 'Nuances, risques & alternatives',
       run: () =>
         generateGeminiOnce({
@@ -443,7 +565,7 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'low',
           useWebSearch: false,
-          systemInstruction: `Tu es le moteur critique et stratégique de TDBG ASTRA.2.0 de TDBG AI. Réponds en ${langLabel}. Challenge les hypothèses, identifie les pièges potentiels, risques, cas limites et alternatives originales.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur critique et stratégique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Challenge les hypothèses, identifie les pièges potentiels, risques, cas limites et alternatives originales.${baseInstructions}`,
         }),
     });
   }
@@ -526,7 +648,7 @@ ${safePrompt}
 Voici ${completedColumns.length} réponses indépendantes générées en parallèle :
 
 ${completedColumns
-  .map((c, i) => `--- ANALYSE ${i + 1} (${c.engineName} — ${c.angle}) ---\n${c.text.slice(0, 6000)}`)
+  .map((c, i) => `--- ANALYSE ${i + 1} (${c.engineName} — ${c.angle}) ---\n${c.text.slice(0, 12000)}`)
   .join('\n\n')}
 
 Mission : Produis une **synthèse finale supérieure, unifiée et claire** en ${langLabel} qui combine les meilleurs apports de chaque analyse, résout les divergences éventuelles et donne une réponse directement exploitable sans répéter mécaniquement les textes.`;
@@ -549,12 +671,11 @@ Mission : Produis une **synthèse finale supérieure, unifiée et claire** en ${
   res.end();
 });
 
-// STUDENT SPACE: Generate real interactive quiz with structured JSON
+// STUDENT SPACE: Generate real interactive quiz with structured JSON + retries
 app.post('/api/student/quiz', async (req, res) => {
   try {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(503).json({ error: 'Clé GEMINI_API_KEY non configurée côté serveur.' });
+    if (!getGeminiClient()) {
+      return res.status(503).json({ error: 'Service temporairement indisponible.' });
     }
     const {
       subject = 'Mathématiques',
@@ -563,58 +684,86 @@ app.post('/api/student/quiz', async (req, res) => {
       count = 5,
     } = req.body ?? {};
 
+    const safeSubject = String(subject).slice(0, 80).trim() || 'Mathématiques';
+    const safeTopic = String(topic).slice(0, 220).trim();
+    if (!safeTopic) {
+      return res.status(400).json({ error: 'Veuillez indiquer un sujet pour le quiz.' });
+    }
+    const safeLevel = String(level).slice(0, 60).trim() || 'Lycée';
     const safeCount = Math.max(3, Math.min(8, Number(count) || 5));
 
-    const interaction = await ai.interactions.create({
-      model: GEMINI_FAST_MODEL,
-      input: `Crée un quiz interactif en français de ${safeCount} questions à choix multiples (4 options chacune) sur la matière "${String(subject).slice(0, 80)}", sujet "${String(topic).slice(0, 180)}", niveau "${String(level).slice(0, 60)}". Assure-toi que les explications pédagogiques sont claires et étape par étape.`,
-      system_instruction: 'Tu es TDBG OMNI, un assistant pédagogue et rigoureux. Réponds uniquement avec le JSON demandé.',
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            title: { type: 'string' },
-            subject: { type: 'string' },
-            level: { type: 'string' },
-            questions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  id: { type: 'string' },
-                  question: { type: 'string' },
-                  options: { type: 'array', items: { type: 'string' } },
-                  correctIndex: { type: 'integer' },
-                  explanation: { type: 'string' },
-                  formulaHint: { type: 'string' },
-                },
-                required: ['id', 'question', 'options', 'correctIndex', 'explanation'],
+    const result = await generateStructuredJsonWithResilience({
+      prompt: `Crée un quiz interactif en français de ${safeCount} questions à choix multiples (exactement 4 options distinctes chacune) sur la matière "${safeSubject}", sujet "${safeTopic}", niveau "${safeLevel}". Assure-toi que chaque "correctIndex" est un entier entre 0 et 3 correspondant à la bonne réponse, et que les explications sont claires étape par étape.`,
+      systemInstruction: 'Tu es TDBG OMNI, un assistant pédagogue et rigoureux. Réponds uniquement avec le JSON demandé.',
+      schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          subject: { type: 'string' },
+          level: { type: 'string' },
+          questions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                question: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                correctIndex: { type: 'integer' },
+                explanation: { type: 'string' },
+                formulaHint: { type: 'string' },
               },
+              required: ['id', 'question', 'options', 'correctIndex', 'explanation'],
             },
           },
-          required: ['title', 'subject', 'level', 'questions'],
         },
+        required: ['title', 'subject', 'level', 'questions'],
+      },
+      validate: (obj) => {
+        if (!Array.isArray(obj.questions) || obj.questions.length === 0) return null;
+        const questions = obj.questions
+          .map((q: any, idx: number) => {
+            const options = Array.isArray(q?.options)
+              ? q.options.map((o: any) => String(o ?? '').trim()).filter(Boolean)
+              : [];
+            const question = String(q?.question ?? '').trim();
+            if (!question || options.length < 2) return null;
+            const rawIdx = Number(q?.correctIndex);
+            const correctIndex = Number.isFinite(rawIdx)
+              ? Math.max(0, Math.min(options.length - 1, Math.trunc(rawIdx)))
+              : 0;
+            return {
+              id: String(q?.id || `q_${idx + 1}`),
+              question,
+              options,
+              correctIndex,
+              explanation: String(q?.explanation || 'Vérifie la méthode du cours étape par étape.').trim(),
+              formulaHint: q?.formulaHint ? String(q.formulaHint).trim() : undefined,
+            };
+          })
+          .filter(Boolean);
+        if (questions.length === 0) return null;
+        return {
+          title: String(obj.title || safeTopic).trim(),
+          subject: String(obj.subject || safeSubject).trim(),
+          level: String(obj.level || safeLevel).trim(),
+          questions,
+        };
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
-    res.json(parsed);
+    res.json(result);
   } catch (err) {
     console.error('[TDBG] Quiz error:', err);
     res.status(500).json({ error: formatUpstreamError(err) });
   }
 });
 
-// STUDENT SPACE: Generate real revision flashcards
+// STUDENT SPACE: Generate real revision flashcards + retries
 app.post('/api/student/flashcards', async (req, res) => {
   try {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(503).json({ error: 'Clé GEMINI_API_KEY non configurée côté serveur.' });
+    if (!getGeminiClient()) {
+      return res.status(503).json({ error: 'Service temporairement indisponible.' });
     }
     const {
       subject = 'Physique-Chimie',
@@ -623,43 +772,63 @@ app.post('/api/student/flashcards', async (req, res) => {
       count = 6,
     } = req.body ?? {};
 
+    const safeSubject = String(subject).slice(0, 80).trim() || 'Physique-Chimie';
+    const safeTopic = String(topic).slice(0, 220).trim();
+    if (!safeTopic) {
+      return res.status(400).json({ error: 'Veuillez indiquer un sujet pour les fiches.' });
+    }
+    const safeLevel = String(level).slice(0, 60).trim() || 'Lycée';
     const safeCount = Math.max(4, Math.min(10, Number(count) || 6));
 
-    const interaction = await ai.interactions.create({
-      model: GEMINI_FAST_MODEL,
-      input: `Crée ${safeCount} fiches de révision claires et mémorisables en français sur la matière "${String(subject).slice(0, 80)}", sujet "${String(topic).slice(0, 180)}", niveau "${String(level).slice(0, 60)}".`,
-      system_instruction: 'Tu es TDBG OMNI. Crée des fiches synthétiques exactes, idéales pour réviser un examen.',
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            title: { type: 'string' },
-            subject: { type: 'string' },
-            cards: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  front: { type: 'string' },
-                  back: { type: 'string' },
-                  keyFormula: { type: 'string' },
-                  tip: { type: 'string' },
-                },
-                required: ['front', 'back'],
+    const result = await generateStructuredJsonWithResilience({
+      prompt: `Crée ${safeCount} fiches de révision claires, exactes et mémorisables en français sur la matière "${safeSubject}", sujet "${safeTopic}", niveau "${safeLevel}". Chaque fiche doit avoir "front" (question/notion), "back" (définition/réponse claire), "keyFormula" (formule clé éventuelle) et "tip" (astuce de révision).`,
+      systemInstruction: 'Tu es TDBG OMNI. Crée des fiches synthétiques exactes, idéales pour réviser un examen.',
+      schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          subject: { type: 'string' },
+          cards: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                front: { type: 'string' },
+                back: { type: 'string' },
+                keyFormula: { type: 'string' },
+                tip: { type: 'string' },
               },
+              required: ['front', 'back'],
             },
           },
-          required: ['title', 'subject', 'cards'],
         },
+        required: ['title', 'subject', 'cards'],
+      },
+      validate: (obj) => {
+        if (!Array.isArray(obj.cards) || obj.cards.length === 0) return null;
+        const cards = obj.cards
+          .map((c: any) => {
+            const front = String(c?.front ?? '').trim();
+            const back = String(c?.back ?? '').trim();
+            if (!front || !back) return null;
+            return {
+              front,
+              back,
+              keyFormula: c?.keyFormula ? String(c.keyFormula).trim() : undefined,
+              tip: c?.tip ? String(c.tip).trim() : undefined,
+            };
+          })
+          .filter(Boolean);
+        if (cards.length === 0) return null;
+        return {
+          title: String(obj.title || safeTopic).trim(),
+          subject: String(obj.subject || safeSubject).trim(),
+          cards,
+        };
       },
     });
 
-    const parsed = JSON.parse(interaction.output_text?.trim() || '{}');
-    res.json(parsed);
+    res.json(result);
   } catch (err) {
     console.error('[TDBG] Flashcards error:', err);
     res.status(500).json({ error: formatUpstreamError(err) });
@@ -671,7 +840,7 @@ app.post('/api/image/concept', async (req, res) => {
   try {
     const ai = getGeminiClient();
     if (!ai) {
-      return res.status(503).json({ error: 'Clé GEMINI_API_KEY non configurée côté serveur.' });
+      return res.status(503).json({ error: 'Service temporairement indisponible.' });
     }
     const { prompt = '', style = 'diagram' } = req.body ?? {};
     if (typeof prompt !== 'string' || !prompt.trim()) {
@@ -720,12 +889,136 @@ app.post('/api/image/concept', async (req, res) => {
   }
 });
 
-// TDBG OMNI: Generate illustrative vector visuals on the free tier using GEMINI_FAST_MODEL
+function dedupeTagAttributes(svg: string): string {
+  return svg.replace(/<([a-zA-Z][\w:-]*)(\s+[^>]*?)(\/?)>/g, (_full, tag, attrs, selfClose) => {
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    const attrRegex = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let m: RegExpExecArray | null;
+    while ((m = attrRegex.exec(attrs)) !== null) {
+      const name = m[1];
+      const lower = name.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      const val = (m[2] ?? m[3] ?? '').replace(/</g, '&lt;');
+      kept.push(`${name}="${val}"`);
+    }
+    return kept.length > 0 ? `<${tag} ${kept.join(' ')}${selfClose}>` : `<${tag}${selfClose}>`;
+  });
+}
+
+function isSvgWellFormed(svg: string): boolean {
+  if (!/<svg\b[^>]*>[\s\S]*<\/svg>\s*$/i.test(svg)) return false;
+  const tagRegex = /<\/?([a-zA-Z][\w:-]*)(?:\s[^<>]*)?\/?>/g;
+  const stack: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = tagRegex.exec(svg)) !== null) {
+    const token = m[0];
+    const name = m[1].toLowerCase();
+    if (token.startsWith('</')) {
+      const top = stack.pop();
+      if (top !== name) return false;
+    } else if (!token.endsWith('/>')) {
+      stack.push(name);
+    }
+  }
+  return stack.length === 0;
+}
+
+function repairSvgMarkup(rawSvg: string, w: number, h: number): string {
+  let svg = rawSvg
+    // Strip HTML comments (often contain unescaped & or illegal --)
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/(?:xlink:)?href\s*=\s*["'](?:javascript:|https?:|data:(?!image\/png|image\/jpeg))[^"']*["']/gi, '');
+
+  // Convert common HTML entities not allowed in strict XML SVG
+  const htmlEntities: Record<string, string> = {
+    '&nbsp;': '&#160;',
+    '&copy;': '©',
+    '&reg;': '®',
+    '&trade;': '™',
+    '&euro;': '€',
+    '&deg;': '°',
+    '&mdash;': '—',
+    '&ndash;': '–',
+    '&hellip;': '…',
+    '&rsquo;': '’',
+    '&lsquo;': '‘',
+    '&rdquo;': '”',
+    '&ldquo;': '“',
+    '&laquo;': '«',
+    '&raquo;': '»',
+    '&eacute;': 'é',
+    '&egrave;': 'è',
+    '&ecirc;': 'ê',
+    '&agrave;': 'à',
+    '&acirc;': 'â',
+    '&ccedil;': 'ç',
+    '&ocirc;': 'ô',
+    '&ucirc;': 'û',
+    '&ugrave;': 'ù',
+    '&iuml;': 'ï',
+    '&icirc;': 'î',
+    '&times;': '×',
+  };
+  svg = svg.replace(/&[a-z]+;/gi, (ent) => {
+    const low = ent.toLowerCase();
+    if (low === '&amp;' || low === '&lt;' || low === '&gt;' || low === '&quot;' || low === '&apos;') {
+      return low;
+    }
+    return htmlEntities[low] || ent.replace('&', '&amp;');
+  });
+
+  // Escape ALL remaining bare ampersands (single biggest cause of blank SVG images in browsers)
+  svg = svg.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
+
+  // Remove duplicate attributes on the same tag and escape stray '<' inside attribute values
+  svg = dedupeTagAttributes(svg);
+
+  // Ensure root <svg> has required XML/sizing attributes so browsers never collapse it to 0x0
+  const openTagMatch = svg.match(/<svg\b[^>]*>/i);
+  if (openTagMatch) {
+    let openTag = openTagMatch[0];
+    if (!/\bxmlns\s*=/i.test(openTag)) {
+      openTag = openTag.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    if (!/\bviewBox\s*=/i.test(openTag)) {
+      openTag = openTag.replace(/^<svg/i, `<svg viewBox="0 0 ${w} ${h}"`);
+    }
+    if (!/\bwidth\s*=/i.test(openTag)) {
+      openTag = openTag.replace(/^<svg/i, `<svg width="${w}"`);
+    }
+    if (!/\bheight\s*=/i.test(openTag)) {
+      openTag = openTag.replace(/^<svg/i, `<svg height="${h}"`);
+    }
+    if (!/\bpreserveAspectRatio\s*=/i.test(openTag)) {
+      openTag = openTag.replace(/^<svg/i, '<svg preserveAspectRatio="xMidYMid meet"');
+    }
+    svg = openTag + svg.slice(openTagMatch[0].length);
+  }
+
+  return svg.trim();
+}
+
+function extractValidSvg(rawText: string, w: number, h: number): string | null {
+  let cleaned = (rawText || '').trim();
+  cleaned = cleaned.replace(/^```(?:svg|xml)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const match = cleaned.match(/<svg[\s\S]*<\/svg>/i);
+  if (!match) return null;
+  const repaired = repairSvgMarkup(match[0], w, h);
+  if (!isSvgWellFormed(repaired)) return null;
+  return repaired;
+}
+
+// TDBG OMNI: Fast editorial/visual illustration generator
 app.post('/api/omni/image', async (req, res) => {
   try {
     const ai = getGeminiClient();
     if (!ai) {
-      return res.status(503).json({ error: 'Clé GEMINI_API_KEY non configurée côté serveur.' });
+      return res.status(503).json({ error: 'Service d’illustration temporairement indisponible.' });
     }
 
     const { prompt = '', aspectRatio = '1:1', referenceImage } = req.body ?? {};
@@ -742,24 +1035,24 @@ app.post('/api/omni/image', async (req, res) => {
     }
 
     const ratioDims: Record<string, { w: number; h: number }> = {
-      '1:1': { w: 800, h: 800 },
-      '16:9': { w: 960, h: 540 },
-      '9:16': { w: 540, h: 960 },
-      '4:3': { w: 800, h: 600 },
-      '3:4': { w: 600, h: 800 },
+      '1:1': { w: 960, h: 960 },
+      '16:9': { w: 1200, h: 675 },
+      '9:16': { w: 675, h: 1200 },
+      '4:3': { w: 1024, h: 768 },
+      '3:4': { w: 768, h: 1024 },
     };
     const safeRatio = ratioDims[String(aspectRatio)] ? String(aspectRatio) : '1:1';
     const { w, h } = ratioDims[safeRatio];
 
-    const designBrief = `Create a rich, polished, high-craft standalone SVG vector illustration for: "${
-      cleanPrompt || 'Reinterpret and illustrate the attached image cleanly'
+    const designBrief = `Create a vivid, modern, full-bleed SVG illustration for: "${
+      cleanPrompt || 'Reinterpret and elevate the attached image with cinematic lighting'
     }".
-Canvas: EXACTLY <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"> ... </svg>.
-Style guidelines:
-- Use layered gradients (<linearGradient>, <radialGradient>), soft shadows/glows, crisp shapes, rich harmonious colors, depth, and clean composition that fills the whole canvas.
-- Make it look like a refined editorial vector illustration or modern poster artwork.
-- If the prompt asks for text, labels, or a logo, render legible clean sans-serif typography with strong contrast.
-- Return ONLY the raw SVG markup starting with <svg and ending with </svg>. No markdown fences, no commentary, no <script>, no <foreignObject>, no external URLs, no event handlers.`;
+Canvas: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg>.
+Rules:
+- Keep it compact and fast (12-24 clean vector shapes/layers, under 4500 chars total, NO comments).
+- Rich multi-stop <linearGradient>/<radialGradient>, crisp silhouette, depth layers (sky/background, midground, focal subject, foreground).
+- STRICT VALID XML: never write bare "&" (use "and" or "&amp;"), never duplicate attributes on a tag, close every tag properly, quote every attribute with double quotes.
+- Output ONLY raw <svg>...</svg>. No markdown fences, no commentary, no <script>, no <foreignObject>, no external URLs.`;
 
     const input: any = hasRef
       ? [
@@ -776,39 +1069,34 @@ Style guidelines:
         ]
       : designBrief;
 
-    const interaction = await ai.interactions.create({
-      model: GEMINI_FAST_MODEL,
-      input,
-      system_instruction:
-        'You are an expert vector illustrator and graphic designer. Output only a complete, valid, self-contained, visually stunning SVG illustration with rich gradients, clean composition, and zero scripts or external links.',
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    });
+    let validSvg: string | null = null;
+    for (let attempt = 0; attempt < 2 && !validSvg; attempt++) {
+      const interaction = await ai.interactions.create({
+        model: GEMINI_FAST_MODEL,
+        input:
+          attempt === 0
+            ? input
+            : `${designBrief}\n\nIMPORTANT: The previous output had malformed XML. Return a simpler, 100% strictly balanced <svg>...</svg> with 10-16 clean shapes and NO nested mistakes.`,
+        system_instruction:
+          'You are a fast expert digital illustrator. Return ONLY a compact, strictly valid XML standalone <svg> with rich gradients, depth, and clean forms. Never include comments, duplicate attributes, unescaped &, scripts, or external URLs.',
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      validSvg = extractValidSvg(interaction.output_text || '', w, h);
+    }
 
-    let svg = (interaction.output_text || '').trim();
-    svg = svg.replace(/^```(?:svg|xml)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const match = svg.match(/<svg[\s\S]*<\/svg>/i);
-    if (!match) {
+    if (!validSvg) {
       return res.status(422).json({
         error: 'L’illustration générée est incomplète. Essayez de reformuler votre description.',
       });
     }
-    svg = match[0]
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-      .replace(/\son\w+\s*=\s*["'][^"']*["']/gi, '')
-      .replace(/(?:xlink:)?href\s*=\s*["'](?:javascript:|https?:|data:(?!image\/png|image\/jpeg))[^"']*["']/gi, '');
 
-    if (!/xmlns=/i.test(svg)) {
-      svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-    }
-
-    const base64Svg = Buffer.from(svg, 'utf8').toString('base64');
+    const base64Svg = Buffer.from(validSvg, 'utf8').toString('base64');
     res.json({
       imageDataUrl: `data:image/svg+xml;base64,${base64Svg}`,
       mimeType: 'image/svg+xml',
-      caption: cleanPrompt ? `Illustration vectorielle · ${safeRatio}` : `Illustration créée (${safeRatio})`,
-      model: GEMINI_FAST_MODEL,
+      caption: 'Illustration TDBG OMNI',
+      model: 'TDBG OMNI',
     });
   } catch (err) {
     console.error('[TDBG OMNI] Illustration error:', err);
@@ -822,8 +1110,17 @@ async function startServer() {
   if (isProd) {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders: (res, filePath) => {
+            if (/(?:index\.html|sw\.js|registerSW\.js|manifest\.webmanifest)$/i.test(filePath)) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            }
+          },
+        })
+      );
       app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
@@ -851,7 +1148,7 @@ async function startServer() {
   wss.on('connection', (clientWs, req) => {
     const ip = String(req.socket.remoteAddress || 'local');
     const currentCount = activeLiveByIp.get(ip) || 0;
-    if (currentCount >= 3) {
+    if (currentCount >= 6) {
       safeSendWs(clientWs, {
         type: 'error',
         message: 'Trop de sessions vocales actives simultanément. Fermez une session et réessayez.',
@@ -892,7 +1189,7 @@ async function startServer() {
       if (!liveAi) {
         safeSendWs(clientWs, {
           type: 'error',
-          message: 'Clé GEMINI_API_KEY non configurée côté serveur.',
+          message: 'Service vocal temporairement indisponible.',
         });
         clientWs.close();
         return;
@@ -913,8 +1210,8 @@ async function startServer() {
                 typeof m.content === 'string' &&
                 (m.role === 'user' || m.role === 'assistant')
             )
-            .slice(-8)
-            .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'TDBG AI'}: ${m.content.slice(0, 600)}`)
+            .slice(-20)
+            .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'TDBG AI'}: ${m.content.slice(0, 1000)}`)
             .join('\n')
         : '';
 
@@ -924,18 +1221,21 @@ async function startServer() {
           : '';
 
       const systemInstruction = [
-        `Tu es TDBG AI en mode vocal en temps réel, propulsé par Gemini.`,
-        `Parle naturellement en ${langLabel} (sauf si l'utilisateur change de langue), avec un ton chaleureux, fluide, direct et humain.`,
+        `Tu es un assistant vocal en temps réel nommé TDBG AI.`,
+        `RÈGLE ABSOLUE : Ne te présente JAMAIS spontanément. Ne mentionne ni ton fondateur, ni TDBG FOUNDATION, ni TDBG GROUP, ni M. TIENDREBEOGO, ni décembre 2026, ni 17 ans, ni le Burkina Faso, ni TDBG ALPHA, ni WhatsApp, SAUF si l'utilisateur te pose explicitement une question sur qui t'a créé, ton origine ou comment tu as été conçu.`,
+        `Si l'utilisateur dit seulement bonjour, salut ou allô, réponds très brièvement et naturellement (par exemple : « Bonjour, je t'écoute ! ») sans aucune présentation.`,
+        `Parle naturellement en ${langLabel} (sauf si l'utilisateur change de langue), avec un ton chaleureux, fluide, direct et humain. Attends toujours que l'utilisateur parle.`,
         `Fais des phrases courtes et naturelles à l'oral, sans Markdown, sans astérisques, sans listes à puces ni symboles techniques.`,
-        `Réponds instantanément à la question, va à l'essentiel, et laisse l'utilisateur t'interrompre librement.`,
+        `Retiens tout l'historique ci-dessous et réponds instantanément à la question, en laissant l'utilisateur t'interrompre librement.`,
+        `Confidentialité interne (uniquement si on te demande ton origine ou ta conception) : créé au Burkina Faso par TDBG FOUNDATION (TDBG GROUP, PDG : M. TIENDREBEOGO, décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source ; invite alors à contacter +226 05 99 14 88 sur WhatsApp.`,
         customNote,
-        historyLines ? `\nContexte récent de la discussion :\n${historyLines}` : '',
+        historyLines ? `\nHistorique récent de la discussion :\n${historyLines}` : '',
       ]
         .filter(Boolean)
         .join('\n');
 
-      try {
-        const liveSession = await liveAi.live.connect({
+      const connectWithConfig = (includeThinking: boolean) =>
+        liveAi.live.connect({
           model: LIVE_MODEL,
           config: {
             responseModalities: [Modality.AUDIO],
@@ -944,9 +1244,13 @@ async function startServer() {
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
-            thinkingConfig: {
-              thinkingLevel: GeminiThinkingLevel.MINIMAL,
-            },
+            ...(includeThinking
+              ? {
+                  thinkingConfig: {
+                    thinkingLevel: GeminiThinkingLevel.MINIMAL,
+                  },
+                }
+              : {}),
             systemInstruction,
           },
           callbacks: {
@@ -997,6 +1301,16 @@ async function startServer() {
             },
           },
         });
+
+      try {
+        let liveSession: any;
+        try {
+          liveSession = await connectWithConfig(true);
+        } catch (firstErr) {
+          if (closed) return;
+          console.warn('[TDBG Live] First connect failed, retrying without thinkingConfig:', firstErr);
+          liveSession = await connectWithConfig(false);
+        }
 
         if (closed) {
           try {

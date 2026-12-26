@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AuthModal } from './components/AuthModal.tsx';
 import { ChatGPTMain } from './components/ChatGPTMain.tsx';
 import { ChatGPTSidebar, type ActiveChatMode } from './components/ChatGPTSidebar.tsx';
+import { SharedChatView } from './components/SharedChatView.tsx';
 import { StartupSplash } from './components/StartupSplash.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import {
@@ -20,10 +21,13 @@ import {
   deleteConversationFromCloud,
   ensureUserProfile,
   loadConversationMessages,
+  loadSharedChat,
+  logAnalyticsEvent,
   migrateLocalConversationsToCloud,
   renameConversationInCloud,
   saveConversationToCloud,
   subscribeUserConversations,
+  togglePinConversationInCloud,
 } from './lib/firestore.ts';
 import {
   clearAllLocalData,
@@ -48,6 +52,9 @@ type ActiveModal = 'none' | 'search' | 'library' | 'settings' | 'pricing' | 'aut
 export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
+  const autoCloseTimerRef = useRef<number | null>(null);
+  const hasPeekedSidebarRef = useRef(false);
   const [modal, setModal] = useState<ActiveModal>('none');
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [googleUser, setGoogleUser] = useState<GoogleAccountInfo | null>(null);
@@ -57,12 +64,19 @@ export default function App() {
 
   const [profile, setProfile] = useState<UserProfile>(() => loadProfile());
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations());
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(() => {
-    const loaded = loadConversations();
-    return loaded[0]?.id ?? null;
-  });
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<ActiveChatMode>('auto');
   const [storedFiles, setStoredFiles] = useState<StoredFileRecord[]>(() => loadStoredFiles());
+  const [sharedIdParam, setSharedIdParam] = useState<string | null>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('share');
+    } catch {
+      return null;
+    }
+  });
+  const [sharedChat, setSharedChat] = useState<Conversation | null>(null);
+  const [sharedLoading, setSharedLoading] = useState(false);
+  const [sharedError, setSharedError] = useState<string | null>(null);
 
   // Track cloud-synced conversation IDs, loaded messages, and known cloud message IDs per user session
   const cloudConvIdsRef = useRef<Set<string>>(new Set());
@@ -88,6 +102,13 @@ export default function App() {
           email: account.email,
           signedIn: true,
         }));
+      } else {
+        setProfile((prev) => ({
+          ...prev,
+          name: '',
+          email: '',
+          signedIn: false,
+        }));
       }
     });
     return unsubscribe;
@@ -97,6 +118,79 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', profile.theme === 'dark');
   }, [profile.theme]);
+
+  // Show sidebar automatically for 5 seconds when the app opens, then close it
+  useEffect(() => {
+    if (!splashDone || sharedIdParam || hasPeekedSidebarRef.current) return;
+
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    if (isMobile) {
+      setMobileOpen(true);
+    } else {
+      setSidebarCollapsed(false);
+    }
+
+    autoCloseTimerRef.current = window.setTimeout(() => {
+      hasPeekedSidebarRef.current = true;
+      if (isMobile) {
+        setMobileOpen(false);
+      } else {
+        setSidebarCollapsed(true);
+      }
+      autoCloseTimerRef.current = null;
+    }, 1000);
+
+    return () => {
+      if (autoCloseTimerRef.current !== null) {
+        window.clearTimeout(autoCloseTimerRef.current);
+        autoCloseTimerRef.current = null;
+      }
+    };
+  }, [splashDone, sharedIdParam]);
+
+  // Sync ?share= query param on browser back/forward navigation
+  useEffect(() => {
+    const syncShareParam = () => {
+      try {
+        setSharedIdParam(new URLSearchParams(window.location.search).get('share'));
+      } catch {
+        setSharedIdParam(null);
+      }
+    };
+    window.addEventListener('popstate', syncShareParam);
+    return () => window.removeEventListener('popstate', syncShareParam);
+  }, []);
+
+  // Load shared conversation when opened via /?share=<id>
+  useEffect(() => {
+    if (!sharedIdParam) return;
+    let active = true;
+    setSharedLoading(true);
+    setSharedError(null);
+    loadSharedChat(sharedIdParam)
+      .then((conv) => {
+        if (!active) return;
+        if (conv) setSharedChat(conv);
+        else setSharedError('Ce lien de partage est introuvable ou a été supprimé.');
+      })
+      .catch(() => {
+        if (active) setSharedError('Impossible de charger la conversation partagée.');
+      })
+      .finally(() => {
+        if (active) setSharedLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [sharedIdParam]);
+
+  // Log app_open once per session when signed in
+  const appOpenLoggedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!googleUser?.uid || appOpenLoggedForRef.current === googleUser.uid) return;
+    appOpenLoggedForRef.current = googleUser.uid;
+    void logAnalyticsEvent(googleUser.uid, 'app_open', activeMode);
+  }, [googleUser?.uid, activeMode]);
 
   // Debounced local persistence (only when signed out so accounts stay strictly isolated)
   useEffect(() => {
@@ -168,7 +262,7 @@ export default function App() {
         setActiveConversationId((curr) => {
           if (curr && nextCloudIds.has(curr)) return curr;
           if (curr && loadedMsgMapRef.current.has(curr)) return curr;
-          return merged[0]?.id ?? null;
+          return null;
         });
       },
       () => {
@@ -258,7 +352,7 @@ export default function App() {
     setGoogleUser(null);
     setConversations([]);
     setActiveConversationId(null);
-    setProfile((prev) => ({ ...prev, signedIn: false }));
+    setProfile((prev) => ({ ...prev, name: '', email: '', signedIn: false }));
   }, []);
 
   const activeConversation = useMemo(
@@ -270,11 +364,15 @@ export default function App() {
     (updated: Conversation) => {
       loadedMsgMapRef.current.set(updated.id, updated.messages);
       setActiveConversationId(updated.id);
+      const existingSync = conversationsRef.current.find((c) => c.id === updated.id);
+      const mergedToSave: Conversation = existingSync
+        ? { ...updated, pinned: updated.pinned ?? existingSync.pinned }
+        : updated;
       setConversations((prev) => {
         const exists = prev.some((c) => c.id === updated.id);
         return exists
-          ? prev.map((c) => (c.id === updated.id ? updated : c))
-          : [updated, ...prev];
+          ? prev.map((c) => (c.id === updated.id ? mergedToSave : c))
+          : [mergedToSave, ...prev];
       });
 
       const currentUid = activeUidRef.current;
@@ -283,7 +381,7 @@ export default function App() {
         const knownMsgIds = syncedMsgIdsRef.current.get(updated.id) || new Set<string>();
         cloudConvIdsRef.current.add(updated.id);
 
-        void saveConversationToCloud(currentUid, updated, alreadyInCloud, knownMsgIds)
+        void saveConversationToCloud(currentUid, mergedToSave, alreadyInCloud, knownMsgIds)
           .then((savedMsgIds) => {
             if (activeUidRef.current === currentUid) {
               syncedMsgIdsRef.current.set(updated.id, savedMsgIds);
@@ -304,6 +402,19 @@ export default function App() {
     const currentUid = activeUidRef.current;
     if (currentUid && cloudConvIdsRef.current.has(id)) {
       void renameConversationInCloud(currentUid, id, title).catch(() => {});
+    }
+  }, []);
+
+  const handleTogglePinConversation = useCallback((id: string) => {
+    const target = conversationsRef.current.find((c) => c.id === id);
+    if (!target) return;
+    const nextPinned = !Boolean(target.pinned);
+    setConversations((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, pinned: nextPinned } : c))
+    );
+    const currentUid = activeUidRef.current;
+    if (currentUid && cloudConvIdsRef.current.has(id)) {
+      void togglePinConversationInCloud(currentUid, id, nextPinned).catch(() => {});
     }
   }, []);
 
@@ -353,10 +464,31 @@ export default function App() {
     setStoredFiles((prev) => [rec, ...prev.filter((f) => f.id !== rec.id)].slice(0, 40));
   }, []);
 
-  const handleCloseMobile = useCallback(() => setMobileOpen(false), []);
-  const handleOpenMobileSidebar = useCallback(() => setMobileOpen(true), []);
-  const handleToggleCollapse = useCallback(() => setSidebarCollapsed((c) => !c), []);
-  const handleExpandSidebar = useCallback(() => setSidebarCollapsed(false), []);
+  const cancelSidebarAutoClose = useCallback(() => {
+    hasPeekedSidebarRef.current = true;
+    if (autoCloseTimerRef.current !== null) {
+      window.clearTimeout(autoCloseTimerRef.current);
+      autoCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const handleSplashDone = useCallback(() => setSplashDone(true), []);
+  const handleCloseMobile = useCallback(() => {
+    cancelSidebarAutoClose();
+    setMobileOpen(false);
+  }, [cancelSidebarAutoClose]);
+  const handleOpenMobileSidebar = useCallback(() => {
+    cancelSidebarAutoClose();
+    setMobileOpen(true);
+  }, [cancelSidebarAutoClose]);
+  const handleToggleCollapse = useCallback(() => {
+    cancelSidebarAutoClose();
+    setSidebarCollapsed((c) => !c);
+  }, [cancelSidebarAutoClose]);
+  const handleExpandSidebar = useCallback(() => {
+    cancelSidebarAutoClose();
+    setSidebarCollapsed(false);
+  }, [cancelSidebarAutoClose]);
   const handleOpenSearch = useCallback(() => setModal('search'), []);
   const handleOpenLibrary = useCallback(() => setModal('library'), []);
   const handleOpenSettings = useCallback(() => setModal('settings'), []);
@@ -380,9 +512,60 @@ export default function App() {
     setActiveMode('auto');
   }, []);
 
+  const handleClearSharedParam = useCallback(() => {
+    setSharedIdParam(null);
+    setSharedChat(null);
+    setSharedError(null);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('share');
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+    } catch {
+      // ignore history errors
+    }
+  }, []);
+
+  const handleContinueSharedChat = useCallback(
+    (conv: Conversation) => {
+      const now = Date.now();
+      const cloned: Conversation = {
+        ...conv,
+        id: `c_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: now,
+        updatedAt: now,
+        messages: conv.messages.map((m, idx) => ({
+          ...m,
+          id: m.id || `m_${now}_${idx}`,
+        })),
+      };
+      handleSaveConversation(cloned);
+      setActiveConversationId(cloned.id);
+      if (cloned.isFusion) setActiveMode('fusion');
+      else if (cloned.mode) setActiveMode(cloned.mode);
+      handleClearSharedParam();
+    },
+    [handleSaveConversation, handleClearSharedParam]
+  );
+
+  if (sharedIdParam) {
+    return (
+      <>
+        <StartupSplash />
+        <SharedChatView
+          conversation={sharedChat}
+          loading={sharedLoading}
+          error={sharedError}
+          language={profile.language}
+          onContinue={handleContinueSharedChat}
+          onGoHome={handleClearSharedParam}
+        />
+      </>
+    );
+  }
+
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
-      <StartupSplash />
+    <div className="flex h-dvh w-full overflow-hidden bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
+      <StartupSplash onDone={handleSplashDone} />
       <OfflineIndicator />
       <ChatGPTSidebar
         mobileOpen={mobileOpen}
@@ -394,6 +577,7 @@ export default function App() {
         activeMode={activeMode}
         onSelectConversation={handleSelectConversation}
         onRenameConversation={handleRenameConversation}
+        onTogglePinConversation={handleTogglePinConversation}
         onDeleteConversation={handleDeleteConversation}
         onNewChat={handleNewChat}
         onOpenSearch={handleOpenSearch}

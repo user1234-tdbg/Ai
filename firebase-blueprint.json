@@ -27,6 +27,34 @@
           "maxLength": 1000,
           "description": "Optional profile avatar URL."
         },
+        "locale": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Browser locale (e.g. fr-FR)."
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Browser IANA timezone (e.g. Europe/Paris)."
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "tablet", "desktop"],
+          "description": "Coarse device category."
+        },
+        "totalMessages": {
+          "type": "integer",
+          "description": "Total user messages sent."
+        },
+        "totalImages": {
+          "type": "integer",
+          "description": "Total images generated."
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp of last user activity."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -39,6 +67,43 @@
         }
       },
       "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "AnalyticsEvent": {
+      "title": "AnalyticsEvent",
+      "description": "Per-user privacy-safe product analytics event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "eventType": {
+          "type": "string",
+          "enum": ["chat_message", "image_generated", "web_search", "share_link_created", "voice_session", "app_open"]
+        },
+        "mode": { "type": "string", "maxLength": 40 },
+        "locale": { "type": "string", "maxLength": 32 },
+        "timezone": { "type": "string", "maxLength": 80 },
+        "deviceType": { "type": "string", "enum": ["mobile", "tablet", "desktop"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "eventType", "createdAt"]
+    },
+    "SharedChat": {
+      "title": "SharedChat",
+      "description": "Immutable read-only snapshot of a conversation accessible via an exact unguessable share link. Contains no user PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 120 },
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "gemini", "openai", "anthropic", "gauth", "developer", "creative", "research", "document"]
+        },
+        "isFusion": { "type": "boolean" },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "title", "mode", "isFusion", "messages", "createdAt"]
     },
     "Conversation": {
       "title": "Conversation",
@@ -71,6 +136,10 @@
         "isFusion": {
           "type": "boolean",
           "description": "Whether the conversation uses Mode Fusion."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the conversation is pinned at the top of the sidebar."
         },
         "messageCount": {
           "type": "integer",
@@ -129,6 +198,11 @@
           "type": "array",
           "description": "Optional bounded list of web citation objects (max 15)."
         },
+        "imageDataUrl": {
+          "type": "string",
+          "maxLength": 350000,
+          "description": "Optional base64 data URL of a generated image stored with the message."
+        },
         "createdAtMs": {
           "type": "integer",
           "description": "Client millisecond timestamp for deterministic turn ordering within a batch."
@@ -147,6 +221,10 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Strictly private user profile document owned by userId."
     },
+    "/users/{userId}/analytics/{eventId}": {
+      "schema": { "$ref": "#/entities/AnalyticsEvent" },
+      "description": "Per-user analytics events strictly isolated to userId."
+    },
     "/users/{userId}/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },
       "description": "Per-user conversation metadata listed in the sidebar history."
@@ -154,6 +232,10 @@
     "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Messages belonging strictly to conversationId and owned by userId."
+    },
+    "/sharedChats/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedChat" },
+      "description": "Public read-by-ID conversation snapshots without PII."
     }
   }
 }

@@ -39,23 +39,55 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'locale', 'timezone', 'deviceType', 'totalMessages', 'totalImages', 'lastActiveAt', 'createdAt', 'updatedAt'])
         && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.email is string && data.email.size() <= 254
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('locale' in data) || (data.locale is string && data.locale.size() <= 32))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
+        && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']))
+        && (!('totalMessages' in data) || (data.totalMessages is int && data.totalMessages >= 0 && data.totalMessages <= 1000000))
+        && (!('totalImages' in data) || (data.totalImages is int && data.totalImages >= 0 && data.totalImages <= 1000000))
+        && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidAnalyticsEvent(data, userId, eventId) {
+      return data.keys().hasAll(['id', 'ownerId', 'eventType', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'eventType', 'mode', 'locale', 'timezone', 'deviceType', 'createdAt'])
+        && data.id is string && data.id == eventId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.eventType is string && data.eventType in ['chat_message', 'image_generated', 'web_search', 'share_link_created', 'voice_session', 'app_open']
+        && (!('mode' in data) || (data.mode is string && data.mode.size() <= 40))
+        && (!('locale' in data) || (data.locale is string && data.locale.size() <= 32))
+        && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
+        && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedChat(data, shareId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messages', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messages', 'createdAt'])
+        && data.id is string && data.id == shareId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.mode is string && data.mode in ['auto', 'gemini', 'openai', 'anthropic', 'gauth', 'developer', 'creative', 'research', 'document']
+        && data.isFusion is bool
+        && data.messages is list && data.messages.size() >= 1 && data.messages.size() <= 80
+        && data.createdAt is timestamp;
+    }
+
     function isValidConversation(data, userId, conversationId) {
       return data.keys().hasAll(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messageCount', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'title', 'mode', 'isFusion', 'pinned', 'messageCount', 'createdAt', 'updatedAt'])
         && data.id is string && data.id == conversationId && isValidId(data.id)
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.mode is string && data.mode in ['auto', 'gemini', 'openai', 'anthropic', 'gauth', 'developer', 'creative', 'research', 'document']
         && data.isFusion is bool
+        && (!('pinned' in data) || data.pinned is bool)
         && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -63,7 +95,7 @@ service cloud.firestore {
 
     function isValidMessage(data, userId, messageId) {
       return data.keys().hasAll(['id', 'ownerId', 'role', 'content', 'createdAtMs', 'createdAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'role', 'content', 'resolvedModelName', 'isError', 'sources', 'createdAtMs', 'createdAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'role', 'content', 'resolvedModelName', 'isError', 'sources', 'imageDataUrl', 'createdAtMs', 'createdAt'])
         && data.id is string && data.id == messageId && isValidId(data.id)
         && data.ownerId is string && data.ownerId == userId && data.ownerId == request.auth.uid && isValidId(data.ownerId)
         && data.role is string && data.role in ['user', 'assistant']
@@ -71,6 +103,7 @@ service cloud.firestore {
         && (!('resolvedModelName' in data) || (data.resolvedModelName is string && data.resolvedModelName.size() <= 100))
         && (!('isError' in data) || data.isError is bool)
         && (!('sources' in data) || (data.sources is list && data.sources.size() <= 15 && (data.sources.size() == 0 || data.sources[0] is map)))
+        && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 350000 && data.imageDataUrl.matches('^data:image/(svg\\+xml|png|jpeg|jpg|webp);base64,.*$')))
         && data.createdAtMs is int && data.createdAtMs >= 0 && data.createdAtMs <= 4102444800000
         && data.createdAt is timestamp;
     }
@@ -93,9 +126,22 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'locale', 'timezone', 'deviceType', 'totalMessages', 'totalImages', 'lastActiveAt', 'updatedAt']);
 
       allow delete: if false;
+
+      // --- Subcollection: /users/{userId}/analytics/{eventId} ---
+      match /analytics/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidAnalyticsEvent(incoming(), userId, eventId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isOwner(userId) && existing().ownerId == request.auth.uid;
+      }
 
       // --- Subcollection: /users/{userId}/conversations/{conversationId} ---
       match /conversations/{conversationId} {
@@ -127,7 +173,10 @@ service cloud.firestore {
           && (
             // Action: Rename conversation title
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            // Action: Pin/unpin conversation
+            || incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt'])
             // Action: Append/sync conversation metadata after new turn
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'isFusion', 'pinned', 'messageCount', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'isFusion', 'messageCount', 'updatedAt'])
           );
 
@@ -164,6 +213,23 @@ service cloud.firestore {
             && existing().ownerId == request.auth.uid;
         }
       }
+    }
+
+    // --- Collection: /sharedChats/{shareId} (Public read-by-exact-ID only; unenumerable) ---
+    match /sharedChats/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidSharedChat(incoming(), shareId)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(shareId)
+        && existing().ownerId == request.auth.uid;
     }
   }
 }

@@ -1,14 +1,17 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowUp,
   AudioLines,
   Check,
   ChevronDown,
+  Clock,
   Copy,
   Download,
   ExternalLink,
   FileText,
   Globe,
+  ImagePlus,
   Menu,
   Mic,
   MicOff,
@@ -28,8 +31,28 @@ import {
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
+import {
+  downloadImageAsPng,
+  imageUrlToPngBase64,
+  shareImageFile,
+} from '../lib/imageGallery.ts';
+import {
+  cleanImagePrompt,
+  isIllustratedExplanationPrompt,
+  isImageGenerationPrompt,
+} from '../lib/imageIntent.ts';
+import { createSharedChatLink, logAnalyticsEvent } from '../lib/firestore.ts';
 import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
+import { speakFullText, stopSpeaking } from '../lib/ttsPlayer.ts';
 import { consumeSSE } from '../lib/sse.ts';
+import { loadConversations } from '../lib/storage.ts';
+import {
+  enqueueOfflineMessage,
+  isLikelyNetworkError,
+  loadOfflineQueue,
+  removeOfflineMessage,
+  type OfflineQueuedMessage,
+} from '../lib/offlineQueue.ts';
 import type {
   Attachment,
   ChatMessage,
@@ -43,9 +66,18 @@ import type {
 } from '../types/tdbg.ts';
 import type { GoogleAccountInfo } from '../lib/auth.ts';
 import type { ActiveChatMode } from './ChatGPTSidebar.tsx';
-import { MarkdownRenderer } from './MarkdownRenderer.tsx';
+import { MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
+import { GeneratedImageCard, TdbgImageSkeleton } from './GeneratedImageCard.tsx';
+import { ShareChatModal } from './ShareChatModal.tsx';
 import { LiveVoiceModal } from './LiveVoiceModal.tsx';
+import {
+  MIC_GRANTED_STORAGE_KEY,
+  MicPermissionModal,
+  type MicAction,
+} from './MicPermissionModal.tsx';
 import { GauthFusionView } from './GauthFusionView.tsx';
+import { AboutTdbgGroupView } from './AboutTdbgGroupView.tsx';
+import { TdbgCompanion } from './TdbgCompanion.tsx';
 import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import type { LiveTranscriptTurn } from '../lib/liveVoice.ts';
@@ -80,7 +112,7 @@ const MODE_OPTIONS: Array<{
   {
     id: 'fusion',
     name: 'TDBG ASTRA.2.0',
-    subtitle: 'Interface Gauth (photos, étapes, quiz)',
+    subtitle: 'Résolution étape par étape (photos, quiz, fiches)',
     thinking: 'minimal',
   },
   {
@@ -110,10 +142,10 @@ const MODE_OPTIONS: Array<{
 ];
 
 const QUICK_SUGGESTIONS = [
-  { label: 'Expliquer simplement', prompt: 'Explique-moi le fonctionnement de l’IA générative en termes simples.' },
+  { label: 'Créer une image', prompt: 'Génère une image lumineuse d’une ville africaine futuriste écologique au coucher du soleil.' },
+  { label: 'Expliquer + schéma', prompt: 'Explique-moi le fonctionnement de la photosynthèse avec un schéma clair et illustré.' },
+  { label: 'Rédiger un texte pro', prompt: 'Rédige un article court et percutant sur les avantages de l’énergie solaire pour l’éducation.' },
   { label: 'Résoudre un exercice', prompt: 'Aide-moi à résoudre étape par étape : 3x² - 12x + 9 = 0.' },
-  { label: 'Écrire du code', prompt: 'Écris une fonction TypeScript propre pour trier un tableau d’objets par date.' },
-  { label: 'Rédiger un texte', prompt: 'Rédige un e-mail professionnel court pour proposer un partenariat.' },
 ];
 
 const OMNI_SUGGESTIONS = [
@@ -131,12 +163,79 @@ const CODE_SUGGESTIONS = [
 ];
 
 const ASPECT_RATIOS: Array<'1:1' | '16:9' | '9:16' | '4:3'> = ['1:1', '16:9', '9:16', '4:3'];
+const MAX_CHAT_MESSAGES = 200;
+const MAX_CHAT_CHARS = 400_000;
+
+function extractFirstName(
+  googleDisplayName?: string | null,
+  googleEmail?: string | null
+): string | null {
+  const isGeneric = (val: string) =>
+    /^(utilisateur(\s+tdbg)?|invit[ée]|guest|user|tdbg|tdbg\s*ai|inconnu)$/i.test(val.trim());
+
+  let raw = (googleDisplayName || '').trim();
+  if (!raw || isGeneric(raw)) {
+    const emailLocal = (googleEmail || '').split('@')[0]?.replace(/[._-]+/g, ' ').trim() || '';
+    if (emailLocal && !isGeneric(emailLocal)) {
+      raw = emailLocal;
+    }
+  }
+  if (!raw || isGeneric(raw)) return null;
+
+  const tokens = raw
+    .split(/\s+/)
+    .map((t) => t.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'-]/g, ''))
+    .filter((t) => t.length >= 2 && !/^(m|mr|mrs|mme|mlle|dr|pr)$/i.test(t));
+
+  const picked = tokens[0] || raw.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ'-]/g, '');
+  if (picked.length < 2 || isGeneric(picked)) return null;
+  return picked.charAt(0).toUpperCase() + picked.slice(1).toLowerCase();
+}
+
+function isConversationFull(msgs: ChatMessage[]): boolean {
+  if (msgs.length >= MAX_CHAT_MESSAGES) return true;
+  let total = 0;
+  for (const m of msgs) total += m.content.length;
+  return total >= MAX_CHAT_CHARS;
+}
+
+function buildConversationSummary(title: string | undefined, msgs: ChatMessage[]): string {
+  const userTopics = msgs
+    .filter((m) => m.role === 'user')
+    .map((m) => m.content.replace(/\s+/g, ' ').trim().slice(0, 120))
+    .filter(Boolean);
+  const lastAssistant = [...msgs]
+    .reverse()
+    .find((m) => m.role === 'assistant' && !m.isError)?.content
+    ?.replace(/[#*`>_]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 400);
+
+  const lines: string[] = [
+    `### Résumé du chat précédent${title ? ` : *${title}*` : ''}`,
+    '',
+  ];
+  if (userTopics.length > 0) {
+    lines.push('**Points abordés :**');
+    for (const topic of userTopics.slice(-10)) {
+      lines.push(`- ${topic}${topic.length >= 120 ? '…' : ''}`);
+    }
+    lines.push('');
+  }
+  if (lastAssistant) {
+    lines.push(`**Dernier point retenu :** ${lastAssistant}${lastAssistant.length >= 400 ? '…' : ''}`);
+  }
+  return lines.join('\n').trim();
+}
 
 interface StreamState {
   content: string;
   sources: CitationSource[];
   fusionColumns?: FusionColumnResult[];
   statusLabel?: string;
+  isCreatingImage?: boolean;
+  imageAspectRatio?: string;
 }
 
 interface ChatMessageListProps {
@@ -157,6 +256,10 @@ interface ChatMessageListProps {
   onToggleFeedback: (id: string, kind: 'up' | 'down') => void;
   onSpeak: (id: string, text: string) => void;
   onRegenerate: (idx: number) => void;
+  onEditImage: (editPrompt: string, currentImageUrl: string) => void;
+  onPreviewPhoto: (src: string, name: string) => void;
+  onCancelOffline?: (msgId: string) => void;
+  disabled?: boolean;
 }
 
 const ChatMessageList = memo(function ChatMessageList({
@@ -177,6 +280,10 @@ const ChatMessageList = memo(function ChatMessageList({
   onToggleFeedback,
   onSpeak,
   onRegenerate,
+  onEditImage,
+  onPreviewPhoto,
+  onCancelOffline,
+  disabled = false,
 }: ChatMessageListProps) {
   const userTextRefs = useRef<Record<string, HTMLParagraphElement | null>>({});
 
@@ -187,14 +294,14 @@ const ChatMessageList = memo(function ChatMessageList({
         return (
           <article key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
             {isUser ? (
-              <div className="group max-w-[82%] md:max-w-[72%]">
+              <div className="group max-w-[82%] md:max-w-[70%]">
                 {editingId === msg.id ? (
                   <div className="min-w-[280px] rounded-3xl bg-[#F4F4F4] p-3.5 dark:bg-[#303030]">
                     <textarea
                       value={editDraft}
                       onChange={(e) => onEditDraftChange(e.target.value)}
                       rows={3}
-                      className="w-full resize-none bg-transparent text-[15.5px] focus:outline-none"
+                      className="w-full resize-none bg-transparent text-[16px] leading-[1.5] focus:outline-none"
                     />
                     <div className="mt-2 flex justify-end gap-2">
                       <button
@@ -215,30 +322,89 @@ const ChatMessageList = memo(function ChatMessageList({
                   </div>
                 ) : (
                   <>
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="mb-1.5 flex flex-wrap justify-end gap-1.5 text-xs text-[#8E8E8E]">
-                        {msg.attachments.map((att) => (
-                          <span
-                            key={att.id}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F4F4F4] px-2.5 py-1 dark:bg-[#303030]"
-                          >
-                            <FileText className="h-3.5 w-3.5 text-[#10A37F]" />
-                            {att.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div className="rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-relaxed text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
+                    {msg.attachments && msg.attachments.length > 0 && (() => {
+                      const imageAtts = msg.attachments.filter((a) => a.kind === 'image' && a.previewUrl);
+                      const fileAtts = msg.attachments.filter((a) => !(a.kind === 'image' && a.previewUrl));
+                      return (
+                        <div className="mb-2 flex flex-col items-end gap-2">
+                          {imageAtts.length > 0 && (
+                            <div
+                              className={`grid gap-2 ${
+                                imageAtts.length === 1
+                                  ? 'grid-cols-1 max-w-[280px]'
+                                  : 'grid-cols-2 max-w-[360px]'
+                              }`}
+                            >
+                              {imageAtts.map((att) => (
+                                <button
+                                  key={att.id}
+                                  type="button"
+                                  onClick={() => onPreviewPhoto(att.previewUrl!, att.name)}
+                                  className="group/img relative overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm transition-transform hover:scale-[1.01] dark:border-white/10"
+                                  aria-label={`Ouvrir ${att.name}`}
+                                >
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className={`w-full object-cover ${
+                                      imageAtts.length === 1 ? 'max-h-[280px] min-h-[120px]' : 'aspect-square'
+                                    }`}
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {fileAtts.length > 0 && (
+                            <div className="flex flex-wrap justify-end gap-1.5">
+                              {fileAtts.map((att) => (
+                                <div
+                                  key={att.id}
+                                  className="flex items-center gap-2 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs text-[#0D0D0D] dark:border-white/10 dark:bg-[#2F2F2F] dark:text-[#ECECEC]"
+                                >
+                                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                                    <FileText className="h-4 w-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="max-w-[170px] truncate font-medium">{att.name}</p>
+                                    {att.summary && (
+                                      <p className="text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    <div className="rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-[1.5] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
                       <p
                         ref={(el) => {
                           userTextRefs.current[msg.id] = el;
                         }}
                         className="select-text whitespace-pre-wrap break-words"
                       >
-                        {msg.content}
+                        <MathText text={msg.content} />
                       </p>
                     </div>
-                    <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                    {msg.pendingOffline ? (
+                      <div className="mt-1 flex items-center justify-end gap-2 text-[11.5px] text-amber-600 dark:text-amber-400">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" />
+                          En attente de connexion…
+                        </span>
+                        {onCancelOffline && (
+                          <button
+                            type="button"
+                            onClick={() => onCancelOffline(msg.id)}
+                            className="underline decoration-amber-500/50 hover:text-amber-700 dark:hover:text-amber-300"
+                          >
+                            Annuler
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                       <button
                         type="button"
                         onClick={() => onCopy(msg.id, msg.content)}
@@ -280,11 +446,12 @@ const ChatMessageList = memo(function ChatMessageList({
                         <span className="hidden sm:inline">{sharedId === msg.id ? 'Partagé' : 'Partager'}</span>
                       </button>
                     </div>
+                    )}
                   </>
                 )}
               </div>
             ) : (
-              <div className="w-full text-[#0D0D0D] dark:text-[#ECECEC]">
+              <div className="min-w-0 w-full text-[#0D0D0D] dark:text-[#ECECEC]">
                 {msg.fusionColumns && msg.fusionColumns.length > 0 && (
                   <details className="mb-3 rounded-xl border border-black/10 p-3 text-xs dark:border-white/10">
                     <summary className="cursor-pointer font-medium text-[#8E8E8E]">
@@ -294,7 +461,7 @@ const ChatMessageList = memo(function ChatMessageList({
                       {msg.fusionColumns.map((col) => (
                         <div
                           key={col.id}
-                          className="rounded-lg bg-black/3 p-3 dark:bg-[#171717]"
+                          className="min-w-0 rounded-lg bg-black/3 p-3 dark:bg-[#171717]"
                         >
                           <p className="font-semibold">{col.engineName}</p>
                           <p className="mb-2 text-[11px] text-[#8E8E8E]">{col.angle}</p>
@@ -308,42 +475,52 @@ const ChatMessageList = memo(function ChatMessageList({
                 )}
 
                 {msg.imageDataUrl && (
-                  <div className="mb-3 overflow-hidden rounded-2xl border border-black/10 bg-[#F4F4F4] dark:border-white/10 dark:bg-[#171717]">
-                    <img
-                      src={msg.imageDataUrl}
-                      alt={msg.content || 'Image générée par TDBG OMNI'}
-                      loading="lazy"
-                      className="max-h-[540px] w-full object-contain"
-                    />
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-[#8E8E8E]">
-                      <span>
-                        {msg.imageDataUrl.startsWith('data:image/svg+xml')
-                          ? 'TDBG OMNI · Illustration SVG'
-                          : 'TDBG OMNI · Image'}
-                      </span>
-                      <a
-                        href={msg.imageDataUrl}
-                        download={`tdbg-omni-${msg.id}.${
-                          msg.imageDataUrl.startsWith('data:image/svg+xml') ? 'svg' : 'png'
-                        }`}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#0D0D0D] px-3 py-1 text-xs font-medium text-white hover:opacity-90 dark:bg-white dark:text-[#0D0D0D]"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Télécharger
-                      </a>
-                    </div>
-                  </div>
+                  <GeneratedImageCard
+                    imageDataUrl={msg.imageDataUrl}
+                    alt={msg.content || 'Image générée par TDBG AI'}
+                    fileBaseName={`tdbg-ai-${msg.id}`}
+                    label={msg.resolvedModelName ? `${msg.resolvedModelName} · HD PNG` : 'TDBG OMNI · HD PNG'}
+                    feedback={feedback[msg.id]}
+                    onToggleFeedback={(kind) => onToggleFeedback(msg.id, kind)}
+                    onRegenerate={() => onRegenerate(idx)}
+                    onEditSubmit={onEditImage}
+                    disabled={disabled}
+                  />
                 )}
 
-                <div
-                  className={
-                    msg.isError
-                      ? 'rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300'
-                      : ''
-                  }
-                >
-                  <MarkdownRenderer content={msg.content} />
-                </div>
+                {(!msg.imageDataUrl ||
+                  msg.isError ||
+                  (msg.content.trim().length > 0 &&
+                    !/^(?:TDBG OMNI|Image générée|Illustration)/i.test(msg.content.trim()))) && (
+                  !msg.imageDataUrl &&
+                  !msg.isError &&
+                  /^(?:TDBG OMNI|Image générée)\s*(?:[·(]\s*\d+[:.]\d+\s*\)?)?$/i.test(
+                    msg.content.trim()
+                  ) ? (
+                    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-[#0D0D0D] dark:text-[#ECECEC]">
+                      <span>L’illustration n’a pas pu être affichée.</span>
+                      <button
+                        type="button"
+                        onClick={() => onRegenerate(idx)}
+                        disabled={disabled}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#0D0D0D] px-3 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 dark:bg-white dark:text-[#0D0D0D]"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Régénérer
+                      </button>
+                    </div>
+                  ) : (
+                    <div
+                      className={
+                        msg.isError
+                          ? 'rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300'
+                          : ''
+                      }
+                    >
+                      <MarkdownRenderer content={msg.content} />
+                    </div>
+                  )
+                )}
 
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2 text-xs">
@@ -364,7 +541,7 @@ const ChatMessageList = memo(function ChatMessageList({
                   </div>
                 )}
 
-                <div className="mt-2 flex items-center gap-0.5 text-[#8E8E8E]">
+                <div className="mt-2 -ml-1.5 flex items-center gap-0.5 text-[#8E8E8E]">
                   <button
                     type="button"
                     onClick={() => onCopy(msg.id, msg.content)}
@@ -406,7 +583,7 @@ const ChatMessageList = memo(function ChatMessageList({
                     type="button"
                     onClick={() => onSpeak(msg.id, msg.content)}
                     title="Lire à voix haute"
-                    className="rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                    className="touch-manipulation rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                   >
                     {speakingId === msg.id ? (
                       <VolumeX className="h-4 w-4 text-[#10A37F]" />
@@ -454,6 +631,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 }: ChatGPTMainProps) {
   const [input, setInput] = useState('');
   const [webSearch, setWebSearch] = useState(false);
+  const [imageMode, setImageMode] = useState(false);
   const [deepAnalysis, setDeepAnalysis] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -466,12 +644,21 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sharedId, setSharedId] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareLinkUrl, setShareLinkUrl] = useState<string | null>(null);
+  const [shareLinkLoading, setShareLinkLoading] = useState(false);
+  const [shareLinkError, setShareLinkError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceStream, setVoiceStream] = useState<MediaStream | null>(null);
+  const [micModalAction, setMicModalAction] = useState<MicAction | null>(null);
   const [feedback, setFeedback] = useState<Record<string, 'up' | 'down'>>({});
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [previewPhoto, setPreviewPhoto] = useState<{ src: string; name: string } | null>(null);
+  const [greetingVariant] = useState<number>(() => Math.floor(Math.random() * 4));
 
   const abortRef = useRef<AbortController | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -489,16 +676,23 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const bufRef = useRef<StreamState | null>(null);
   const stickBottomRef = useRef(true);
   const localMessagesRef = useRef<ChatMessage[]>(localMessages);
+  const conversationRef = useRef<Conversation | null>(conversation);
+  const streamingRef = useRef(streaming);
+  const drainingQueueRef = useRef(false);
   const sendMessageRef = useRef<
     (textOverride?: string, historyOverride?: ChatMessage[]) => Promise<void>
   >(async () => {});
+  const drainOfflineQueueRef = useRef<() => Promise<void>>(async () => {});
 
   localMessagesRef.current = localMessages;
+  conversationRef.current = conversation;
+  streamingRef.current = streaming;
 
   useEffect(() => {
     if (!streaming) {
       setLocalMessages(conversation?.messages || []);
       stickBottomRef.current = true;
+      setShowScrollBottom(false);
     }
   }, [conversation?.id, conversation?.messages, streaming]);
 
@@ -530,7 +724,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
-      window.speechSynthesis?.cancel();
+      stopSpeaking();
       recRef.current?.stop?.();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
@@ -557,14 +751,29 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   };
 
   const scheduleFlush = () => {
-    const elapsed = performance.now() - lastFlushRef.current;
-    if (elapsed >= 32) {
+    const now = performance.now();
+    if (lastFlushRef.current === 0) {
+      lastFlushRef.current = now;
+      if (bufRef.current) {
+        setLiveStream({
+          ...bufRef.current,
+          fusionColumns: bufRef.current.fusionColumns
+            ? bufRef.current.fusionColumns.map((c) => ({ ...c }))
+            : undefined,
+        });
+      }
+      return;
+    }
+    const elapsed = now - lastFlushRef.current;
+    if (elapsed >= 65) {
       commitFlush();
-    } else if (flushTimerRef.current === null) {
+      return;
+    }
+    if (flushTimerRef.current === null) {
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitFlush();
-      }, 32 - elapsed);
+      }, Math.max(16, 65 - elapsed));
     }
   };
 
@@ -576,23 +785,57 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     setErrorMsg(null);
     setUploading(true);
     try {
+      const selected = Array.from(fileList);
+      const remainingSlots = Math.max(0, 12 - attachments.length);
+      if (remainingSlots === 0) {
+        setErrorMsg('Maximum 12 fichiers ou photos par message. Envoyez d’abord ce message.');
+        return;
+      }
+      const toProcess = selected.slice(0, Math.min(10, remainingSlots));
       const next: Attachment[] = [];
-      for (const file of Array.from(fileList).slice(0, 4)) {
-        const att = await processUploadedFile(file);
-        next.push(att);
-        onRecordFile({
-          id: att.id,
-          name: att.name,
-          mimeType: att.mimeType,
-          size: att.size,
-          kind: att.kind,
-          summary: att.summary,
-          uploadedAt: Date.now(),
+      const failures: string[] = [];
+      const CONCURRENCY = 3;
+      for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
+        const chunk = toProcess.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(
+          chunk.map(async (file) => {
+            const att = await processUploadedFile(file);
+            return { att, file };
+          })
+        );
+        results.forEach((res, idx) => {
+          const file = chunk[idx];
+          if (res.status === 'fulfilled') {
+            const { att } = res.value;
+            next.push(att);
+            onRecordFile({
+              id: att.id,
+              name: att.name,
+              mimeType: att.mimeType,
+              size: att.size,
+              kind: att.kind,
+              summary: att.summary,
+              uploadedAt: Date.now(),
+            });
+          } else {
+            const err = res.reason;
+            failures.push(
+              err instanceof Error ? err.message : `Erreur lors de la lecture de "${file.name}".`
+            );
+          }
         });
       }
-      setAttachments((prev) => [...prev, ...next].slice(0, 5));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erreur de lecture du fichier.');
+      if (next.length > 0) {
+        setAttachments((prev) => [...prev, ...next].slice(0, 12));
+      }
+      if (selected.length > toProcess.length) {
+        failures.push(
+          `${selected.length - toProcess.length} fichier(s) supplémentaire(s) ignoré(s) (limite : 12 par message).`
+        );
+      }
+      if (failures.length > 0) {
+        setErrorMsg(failures.join(' '));
+      }
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -601,47 +844,178 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     }
   };
 
+  const buildSmallAttachments = (atts: Attachment[]): OfflineQueuedMessage['smallAttachments'] => {
+    const totalB64 = atts.reduce((acc, a) => acc + (a.dataBase64?.length || 0), 0);
+    if (totalB64 > 1_000_000) return undefined;
+    return atts.map(({ previewUrl: _p, ...rest }) => rest);
+  };
+
   const sendMessage = async (
     textOverride?: string,
-    historyOverride?: ChatMessage[]
+    historyOverride?: ChatMessage[],
+    referenceImageOverride?: { dataBase64: string; mimeType: string },
+    forceImageGen = false,
+    queuedResume?: OfflineQueuedMessage
   ) => {
-    const promptText = (textOverride ?? input).trim();
-    const filesToSend = textOverride !== undefined ? [] : attachments;
-    if ((!promptText && filesToSend.length === 0) || streaming) return;
+    const promptText = (queuedResume?.promptText ?? textOverride ?? input).trim();
+    const filesToSend: Attachment[] = queuedResume
+      ? (queuedResume.smallAttachments || []).map((a) => ({ ...a }))
+      : textOverride !== undefined
+      ? []
+      : attachments;
+    if ((!promptText && filesToSend.length === 0) || (streaming && !queuedResume)) return;
 
-    const historyBase = historyOverride ?? localMessages;
+    const effectiveMode = queuedResume?.activeMode ?? activeMode;
+    const effectiveWebSearch = queuedResume?.webSearch ?? webSearch;
+    const effectiveDeepAnalysis = queuedResume?.deepAnalysis ?? deepAnalysis;
+    const effectiveImageMode = queuedResume?.imageMode ?? imageMode;
+    const effectiveAspectRatio = queuedResume?.aspectRatio ?? aspectRatio;
+    const effectiveForceImage = queuedResume?.forceImageGen ?? forceImageGen;
+    const effectiveModeObj =
+      MODE_OPTIONS.find((m) => m.id === effectiveMode) || currentModeObj;
+
+    const wantsIllustratedExplanation =
+      effectiveMode !== 'gauth' &&
+      effectiveMode !== 'fusion' &&
+      !effectiveForceImage &&
+      !effectiveImageMode &&
+      isIllustratedExplanationPrompt(promptText);
+    const wantsPureImage =
+      effectiveMode === 'gauth' ||
+      effectiveForceImage ||
+      effectiveImageMode ||
+      (effectiveMode !== 'fusion' &&
+        filesToSend.length === 0 &&
+        !wantsIllustratedExplanation &&
+        isImageGenerationPrompt(promptText));
+
+    let historyBase = historyOverride ?? localMessagesRef.current;
+    let rolledOverToNew = false;
+    if (!queuedResume && !historyOverride && historyBase.length > 0 && isConversationFull(historyBase)) {
+      const summaryText = buildConversationSummary(conversationRef.current?.title, historyBase);
+      const summaryMsg: ChatMessage = {
+        id: `sum_${Date.now()}`,
+        role: 'assistant',
+        content: summaryText,
+        createdAt: Date.now(),
+        resolvedModelName: 'Résumé précédent',
+      };
+      historyBase = [summaryMsg];
+      rolledOverToNew = true;
+    }
+
     const convId =
-      conversation?.id || `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const now = Date.now();
+      queuedResume?.convId ||
+      (rolledOverToNew || !conversationRef.current?.id
+        ? `c_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+        : conversationRef.current.id);
+    const now = queuedResume?.createdAt ?? Date.now();
+    const convCreatedAt =
+      queuedResume?.convCreatedAt ??
+      (rolledOverToNew ? now : conversationRef.current?.createdAt || now);
     const title =
-      historyBase.length === 0
+      queuedResume?.convTitle ||
+      (historyBase.length === 0
         ? (promptText || filesToSend[0]?.name || 'Nouveau chat').slice(0, 48)
-        : conversation?.title || 'Chat';
+        : conversationRef.current?.title || 'Chat');
 
-    const userMsg: ChatMessage = {
-      id: `u_${now}`,
-      role: 'user',
-      content: promptText || 'Analyse les fichiers joints.',
-      createdAt: now,
-      attachments: filesToSend.map(({ dataBase64: _d, previewUrl: _p, ...rest }) => rest),
+    const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
+    const userMsg: ChatMessage = queuedResume
+      ? historyBase.find((m) => m.id === queuedResume.msgId) || {
+          id: queuedResume.msgId,
+          role: 'user',
+          content: promptText || 'Analyse les fichiers joints.',
+          createdAt: now,
+          pendingOffline: false,
+        }
+      : {
+          id: `u_${now}_${Math.random().toString(36).slice(2, 5)}`,
+          role: 'user',
+          content: promptText || 'Analyse les fichiers joints.',
+          createdAt: now,
+          attachments: filesToSend.map(({ dataBase64: _d, ...rest }) => rest),
+          pendingOffline: isOfflineNow,
+        };
+
+    const nextHistory = queuedResume
+      ? historyBase.map((m) =>
+          m.id === queuedResume.msgId ? { ...m, pendingOffline: false } : m
+        )
+      : [...historyBase, userMsg];
+
+    const persistConv = (msgs: ChatMessage[]) => {
+      onSaveConversation({
+        id: convId,
+        title,
+        createdAt: convCreatedAt,
+        updatedAt: Date.now(),
+        mode:
+          effectiveMode === 'fusion' || effectiveMode === 'reasoning' || effectiveMode === 'about'
+            ? 'auto'
+            : effectiveMode,
+        isFusion: effectiveMode === 'fusion',
+        messages: msgs,
+      });
     };
 
-    const nextHistory = [...historyBase, userMsg];
+    const queueCurrentUserMessage = (msgs: ChatMessage[]) => {
+      const queuedMsgs = msgs.map((m) =>
+        m.id === userMsg.id ? { ...m, pendingOffline: true } : m
+      );
+      const apiModelId: ModelEngineId =
+        effectiveMode === 'fusion' || effectiveMode === 'reasoning' || effectiveMode === 'about'
+          ? 'auto'
+          : effectiveMode;
+      const thinking: ThinkingLevel = effectiveDeepAnalysis ? 'high' : effectiveModeObj.thinking;
+      enqueueOfflineMessage({
+        id: `q_${userMsg.id}`,
+        msgId: userMsg.id,
+        convId,
+        convTitle: title,
+        convCreatedAt,
+        promptText,
+        activeMode: effectiveMode,
+        apiModelId,
+        thinking,
+        webSearch: effectiveWebSearch,
+        deepAnalysis: effectiveDeepAnalysis,
+        imageMode: effectiveImageMode,
+        aspectRatio: effectiveAspectRatio,
+        forceImageGen: effectiveForceImage,
+        createdAt: now,
+        smallAttachments: buildSmallAttachments(filesToSend),
+      });
+      setLocalMessages(queuedMsgs);
+      persistConv(queuedMsgs);
+    };
+
     stickBottomRef.current = true;
-    setLocalMessages(nextHistory);
-    if (textOverride === undefined) {
+    if (!queuedResume && textOverride === undefined) {
       setInput('');
       setAttachments([]);
     }
     setErrorMsg(null);
+
+    // If offline when sending, queue immediately just like ChatGPT and send automatically on reconnect
+    if (!queuedResume && isOfflineNow) {
+      queueCurrentUserMessage(nextHistory);
+      return;
+    }
+
+    setLocalMessages(nextHistory);
     setStreaming(true);
+    lastFlushRef.current = 0;
 
     const startState: StreamState = {
       content: '',
       sources: [],
+      isCreatingImage: wantsPureImage || wantsIllustratedExplanation,
+      imageAspectRatio: effectiveAspectRatio,
       statusLabel:
-        activeMode === 'gauth'
-          ? 'Création de l’illustration…'
+        wantsPureImage
+          ? 'TDBG alpha crée votre image…'
+          : wantsIllustratedExplanation
+          ? 'Explication et illustration en cours…'
           : activeMode === 'fusion'
           ? 'Analyse parallèle en cours…'
           : '',
@@ -654,16 +1028,20 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     let errResult: string | null = null;
     let generatedImageUrl: string | undefined;
 
+    let queuedForRetry = false;
+
     try {
-      if (activeMode === 'gauth') {
-        const refImg = filesToSend.find((f) => f.mimeType.startsWith('image/') && f.dataBase64);
+      if (wantsPureImage) {
+        const refImg =
+          referenceImageOverride ||
+          filesToSend.find((f) => f.mimeType.startsWith('image/') && f.dataBase64);
         const resp = await fetch('/api/omni/image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
-            prompt: promptText,
-            aspectRatio,
+            prompt: cleanImagePrompt(promptText),
+            aspectRatio: effectiveAspectRatio,
             referenceImage: refImg
               ? { dataBase64: refImg.dataBase64, mimeType: refImg.mimeType }
               : undefined,
@@ -673,18 +1051,22 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         if (!resp.ok) {
           throw new Error(data.error || `Erreur (${resp.status})`);
         }
-        generatedImageUrl = data.imageDataUrl;
-        if (bufRef.current) {
-          bufRef.current.content = data.caption || `Image générée (${aspectRatio})`;
+        const rawDataUrl = typeof data.imageDataUrl === 'string' ? data.imageDataUrl.trim() : '';
+        if (!/^data:image\/(svg\+xml|png|jpeg|jpg|webp);(?:charset=utf-8;)?base64,/i.test(rawDataUrl)) {
+          throw new Error('L’illustration n’a pas pu être générée. Cliquez sur Régénérer.');
         }
-      } else if (activeMode === 'fusion') {
+        generatedImageUrl = rawDataUrl;
+        if (bufRef.current) {
+          bufRef.current.content = data.caption || 'Illustration TDBG OMNI';
+        }
+      } else if (effectiveMode === 'fusion') {
         const resp = await fetch('/api/fusion', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
           body: JSON.stringify({
             prompt: promptText,
-            useWebSearch: webSearch,
+            useWebSearch: effectiveWebSearch,
             language: profile.language,
             customInstructions: profile.customInstructions,
             attachments: filesToSend.map((f) => ({
@@ -743,53 +1125,154 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         });
       } else {
         const apiModelId: ModelEngineId =
-          activeMode === 'reasoning' ? 'auto' : activeMode;
-        const thinking: ThinkingLevel = deepAnalysis ? 'high' : currentModeObj.thinking;
+          effectiveMode === 'reasoning' || effectiveMode === 'about' ? 'auto' : effectiveMode;
+        const thinking: ThinkingLevel = effectiveDeepAnalysis ? 'high' : effectiveModeObj.thinking;
 
-        const resp = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            modelId: apiModelId,
-            thinkingLevel: thinking,
-            style: deepAnalysis ? 'detailed' : 'balanced',
-            useWebSearch: deepAnalysis || webSearch || activeMode === 'research',
-            autoFallback: true,
-            language: profile.language,
-            customInstructions: profile.customInstructions,
-            memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
-            messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-            attachments: filesToSend.map((f) => ({
-              name: f.name,
-              mimeType: f.mimeType,
-              dataBase64: f.dataBase64,
-              extractedText: f.extractedText,
-            })),
-          }),
+        // Generate an accompanying HD illustration in parallel when user asks for an illustrated explanation/diagram
+        const companionImagePromise = wantsIllustratedExplanation
+          ? fetch('/api/omni/image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: controller.signal,
+              body: JSON.stringify({
+                prompt: `Clear educational visual diagram and rich editorial illustration explaining: ${cleanImagePrompt(promptText)}`,
+                aspectRatio: effectiveAspectRatio || '16:9',
+              }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => (typeof d?.imageDataUrl === 'string' ? d.imageDataUrl : undefined))
+              .catch(() => undefined)
+          : Promise.resolve(undefined);
+
+        const cleanApiMessages = nextHistory
+          .filter((m) => !m.isError && !m.pendingOffline && m.content.trim().length > 0)
+          .map((m) => {
+            const attNote =
+              m.role === 'user' && m.attachments && m.attachments.length > 0
+                ? `\n[Pièces jointes : ${m.attachments.map((a) => a.name).join(', ')}]`
+                : '';
+            return { role: m.role, content: `${m.content}${attNote}` };
+          });
+        const payloadBody = JSON.stringify({
+          modelId: apiModelId,
+          thinkingLevel: thinking,
+          style: effectiveDeepAnalysis ? 'detailed' : 'balanced',
+          useWebSearch: effectiveDeepAnalysis || effectiveWebSearch || effectiveMode === 'research',
+          autoFallback: true,
+          language: profile.language,
+          customInstructions: profile.customInstructions,
+          memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
+          messages: cleanApiMessages.length > 0 ? cleanApiMessages : [{ role: 'user', content: promptText }],
+          attachments: filesToSend.map((f) => ({
+            name: f.name,
+            mimeType: f.mimeType,
+            dataBase64: f.dataBase64,
+            extractedText: f.extractedText,
+          })),
         });
-        if (!resp.ok) {
-          const e = await resp.json().catch(() => ({}));
-          throw new Error(e.error || `Erreur (${resp.status})`);
-        }
 
-        await consumeSSE(resp, (event, data) => {
-          const buf = bufRef.current;
-          if (!buf) return;
-          if (event === 'delta' && data.text) {
-            buf.content += data.text;
-            scheduleFlush();
-          } else if (event === 'sources' && Array.isArray(data.sources)) {
-            buf.sources = data.sources;
-            scheduleFlush();
-          } else if (event === 'error') {
-            throw new Error(data.error || 'Erreur pendant la réponse.');
+        let timedOut = false;
+        const runChatRequest = async () => {
+          const attemptController = new AbortController();
+          const onOuterAbort = () => attemptController.abort();
+          if (controller.signal.aborted) {
+            attemptController.abort();
+          } else {
+            controller.signal.addEventListener('abort', onOuterAbort, { once: true });
           }
-        });
+
+          let stallTimer: number | null = null;
+          let attemptTimedOut = false;
+          const watchdogMs = filesToSend.length > 0 ? 75000 : 45000;
+          const resetWatchdog = () => {
+            if (stallTimer !== null) window.clearTimeout(stallTimer);
+            stallTimer = window.setTimeout(() => {
+              attemptTimedOut = true;
+              timedOut = true;
+              attemptController.abort();
+            }, watchdogMs);
+          };
+          resetWatchdog();
+          try {
+            const resp = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: attemptController.signal,
+              body: payloadBody,
+            });
+            resetWatchdog();
+            if (!resp.ok) {
+              if (resp.status === 413) {
+                throw new Error(
+                  'Les fichiers joints sont trop volumineux au total. Envoyez-les en deux messages.'
+                );
+              }
+              const e = await resp.json().catch(() => ({}));
+              throw new Error(e.error || `Erreur (${resp.status})`);
+            }
+            await consumeSSE(resp, (event, data) => {
+              resetWatchdog();
+              const buf = bufRef.current;
+              if (!buf) return;
+              if (event === 'delta' && data.text) {
+                buf.content += data.text;
+                scheduleFlush();
+              } else if (event === 'sources' && Array.isArray(data.sources)) {
+                buf.sources = data.sources;
+                scheduleFlush();
+              } else if (event === 'error') {
+                throw new Error(data.error || 'Erreur pendant la réponse.');
+              }
+            });
+            if (!attemptTimedOut) timedOut = false;
+          } finally {
+            if (stallTimer !== null) window.clearTimeout(stallTimer);
+            controller.signal.removeEventListener('abort', onOuterAbort);
+          }
+        };
+
+        const [, companionUrl] = await Promise.all([
+          (async () => {
+            try {
+              await runChatRequest();
+            } catch (firstErr) {
+              if (controller.signal.aborted || isLikelyNetworkError(firstErr)) throw firstErr;
+              if (bufRef.current && bufRef.current.content.trim().length > 0) throw firstErr;
+              timedOut = false;
+              await new Promise((r) => window.setTimeout(r, 120));
+              if (controller.signal.aborted) throw firstErr;
+              await runChatRequest();
+            }
+            if (
+              !controller.signal.aborted &&
+              (!bufRef.current || !bufRef.current.content.trim())
+            ) {
+              await new Promise((r) => window.setTimeout(r, 120));
+              if (!controller.signal.aborted) {
+                await runChatRequest();
+              }
+            }
+          })(),
+          companionImagePromise,
+        ]);
+
+        if (companionUrl) {
+          generatedImageUrl = companionUrl;
+        }
+        if (timedOut) {
+          throw new Error('La connexion a expiré. Vérifiez votre réseau et réessayez.');
+        }
       }
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
-        errResult = err instanceof Error ? err.message : 'Erreur de connexion.';
+        const hasPartial = Boolean(bufRef.current?.content && bufRef.current.content.trim().length > 0);
+        if (!hasPartial && isLikelyNetworkError(err)) {
+          // Keep message cleanly queued offline instead of showing a red network error
+          queuedForRetry = true;
+          queueCurrentUserMessage(nextHistory);
+        } else {
+          errResult = err instanceof Error ? err.message : 'Erreur de connexion.';
+        }
       }
     } finally {
       if (rafRef.current !== null) {
@@ -802,38 +1285,204 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       }
 
       const buf = bufRef.current;
-      const assistantMsg: ChatMessage = {
-        id: `a_${Date.now()}`,
-        role: 'assistant',
-        content: errResult || buf?.content || 'Génération arrêtée.',
-        createdAt: Date.now(),
-        resolvedModelName: currentModeObj.name,
-        sources: buf?.sources.length ? buf.sources : undefined,
-        fusionColumns: buf?.fusionColumns,
-        imageDataUrl: generatedImageUrl,
-        isError: Boolean(errResult),
-      };
-
-      const finalList = [...nextHistory, assistantMsg];
-      setLocalMessages(finalList);
       setLiveStream(null);
       bufRef.current = null;
       setStreaming(false);
       abortRef.current = null;
 
-      onSaveConversation({
-        id: convId,
-        title,
-        createdAt: conversation?.createdAt || now,
-        updatedAt: Date.now(),
-        mode: activeMode === 'fusion' || activeMode === 'reasoning' ? 'auto' : activeMode,
-        isFusion: activeMode === 'fusion',
-        messages: finalList,
-      });
+      if (queuedForRetry) {
+        return;
+      }
+
+      if (queuedResume) {
+        removeOfflineMessage(queuedResume.msgId);
+      }
+
+      const hadError = Boolean(errResult);
+      const userAborted = !errResult && controller.signal.aborted;
+      const assistantContent =
+        errResult ||
+        (buf?.content && buf.content.trim().length > 0 ? buf.content : '') ||
+        (userAborted
+          ? 'Réponse interrompue. Cliquez sur Régénérer pour relancer.'
+          : 'Aucune réponse reçue pour le moment. Vérifiez le fichier ou réessayez.');
+
+      const assistantMsg: ChatMessage = {
+        id: `a_${Date.now()}`,
+        role: 'assistant',
+        content: assistantContent,
+        createdAt: Date.now(),
+        resolvedModelName: effectiveModeObj.name,
+        sources: buf?.sources.length ? buf.sources : undefined,
+        fusionColumns: buf?.fusionColumns,
+        imageDataUrl: generatedImageUrl,
+        isError: hadError || (!userAborted && !buf?.content?.trim()),
+      };
+
+      const finalList = [...nextHistory, assistantMsg];
+      setLocalMessages(finalList);
+      persistConv(finalList);
+
+      if (!errResult) {
+        void logAnalyticsEvent(googleUser?.uid, 'chat_message', effectiveModeObj.id);
+        if (generatedImageUrl) {
+          void logAnalyticsEvent(googleUser?.uid, 'image_generated', effectiveModeObj.id);
+        }
+        if (effectiveWebSearch || effectiveMode === 'research' || effectiveDeepAnalysis) {
+          void logAnalyticsEvent(googleUser?.uid, 'web_search', effectiveModeObj.id);
+        }
+      }
     }
   };
 
   sendMessageRef.current = sendMessage;
+
+  const handleCancelOfflineMessage = useCallback(
+    (msgId: string) => {
+      removeOfflineMessage(msgId);
+      setLocalMessages((prev) => {
+        const next = prev.filter((m) => m.id !== msgId);
+        if (conversationRef.current) {
+          onSaveConversation({
+            ...conversationRef.current,
+            updatedAt: Date.now(),
+            messages: next,
+          });
+        }
+        return next;
+      });
+    },
+    [onSaveConversation]
+  );
+
+  // Auto-send queued offline messages sequentially when connectivity returns (ChatGPT behavior)
+  drainOfflineQueueRef.current = async () => {
+    if (drainingQueueRef.current || streamingRef.current) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    const queue = loadOfflineQueue();
+    if (queue.length === 0) return;
+
+    drainingQueueRef.current = true;
+    try {
+      for (const item of queue) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const activeConvId = conversationRef.current?.id;
+        // Only auto-stream directly into the active thread if it matches; otherwise send headlessly
+        if (activeConvId === item.convId || !activeConvId) {
+          const historyForItem = localMessagesRef.current;
+          const idx = historyForItem.findIndex((m) => m.id === item.msgId);
+          const slice = idx >= 0 ? historyForItem.slice(0, idx + 1) : historyForItem;
+          await sendMessage(undefined, slice, undefined, item.forceImageGen, item);
+        } else {
+          // Headless send for a message queued inside another conversation, preserving its full history
+          const existingConv = loadConversations().find((c) => c.id === item.convId);
+          const baseMsgs = existingConv?.messages || [];
+          const cleanBase = baseMsgs
+            .filter((m) => !m.isError && (!m.pendingOffline || m.id === item.msgId) && m.content.trim().length > 0)
+            .map((m) => ({ role: m.role, content: m.content }));
+          const apiMessages = cleanBase.some((m) => m.content === item.promptText)
+            ? cleanBase
+            : [...cleanBase, { role: 'user' as const, content: item.promptText }];
+          try {
+            const resp = await fetch('/api/chat', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                modelId: item.apiModelId,
+                thinkingLevel: item.thinking,
+                style: item.deepAnalysis ? 'detailed' : 'balanced',
+                useWebSearch: item.deepAnalysis || item.webSearch,
+                autoFallback: true,
+                language: profile.language,
+                customInstructions: profile.customInstructions,
+                memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
+                messages: apiMessages,
+                attachments: (item.smallAttachments || []).map((f) => ({
+                  name: f.name,
+                  mimeType: f.mimeType,
+                  dataBase64: f.dataBase64,
+                  extractedText: f.extractedText,
+                })),
+              }),
+            });
+            if (!resp.ok) {
+              removeOfflineMessage(item.msgId);
+              continue;
+            }
+            let replyText = '';
+            await consumeSSE(resp, (event, data) => {
+              if (event === 'delta' && data.text) replyText += data.text;
+            });
+            removeOfflineMessage(item.msgId);
+            if (replyText.trim()) {
+              const clearedBase: ChatMessage[] = baseMsgs.some((m) => m.id === item.msgId)
+                ? baseMsgs.map((m) =>
+                    m.id === item.msgId ? { ...m, pendingOffline: false } : m
+                  )
+                : [
+                    ...baseMsgs,
+                    {
+                      id: item.msgId,
+                      role: 'user',
+                      content: item.promptText,
+                      createdAt: item.createdAt,
+                      pendingOffline: false,
+                    },
+                  ];
+              onSaveConversation({
+                id: item.convId,
+                title: existingConv?.title || item.convTitle,
+                createdAt: existingConv?.createdAt || item.convCreatedAt,
+                updatedAt: Date.now(),
+                mode: existingConv?.mode || item.apiModelId,
+                pinned: existingConv?.pinned,
+                isFusion: existingConv?.isFusion,
+                messages: [
+                  ...clearedBase,
+                  {
+                    id: `a_${Date.now()}`,
+                    role: 'assistant',
+                    content: replyText,
+                    createdAt: Date.now(),
+                    resolvedModelName: 'TDBG AI',
+                  },
+                ],
+              });
+            }
+          } catch (err) {
+            if (isLikelyNetworkError(err)) break;
+            removeOfflineMessage(item.msgId);
+          }
+        }
+        // Refresh queue check in case user canceled or went offline
+        if (!navigator.onLine) break;
+      }
+    } finally {
+      drainingQueueRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const kickDrain = () => {
+      window.setTimeout(() => {
+        void drainOfflineQueueRef.current();
+      }, 250);
+    };
+    window.addEventListener('online', kickDrain);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        kickDrain();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    if (typeof navigator !== 'undefined' && navigator.onLine && loadOfflineQueue().length > 0) {
+      kickDrain();
+    }
+    return () => {
+      window.removeEventListener('online', kickDrain);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const handleCopy = useCallback(async (id: string, text: string) => {
     const ok = await copyPromptText(text);
@@ -851,16 +1500,65 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     shareTimerRef.current = window.setTimeout(() => setSharedId(null), 1800);
   }, []);
 
-  const handleShare = async () => {
-    if (localMessages.length === 0) return;
-    const md = localMessages
+  const shareMessages =
+    localMessages.length > 0 ? localMessages : conversation?.messages || [];
+
+  const handleCreateShareLink = async (messagesOverride?: ChatMessage[]) => {
+    const msgsToShare = messagesOverride ?? shareMessages;
+    if (!googleUser?.uid || msgsToShare.length === 0 || shareLinkLoading) return;
+    setShareLinkLoading(true);
+    setShareLinkError(null);
+    try {
+      const convSnapshot: Conversation = {
+        id: conversation?.id || `c_${Date.now()}`,
+        title:
+          conversation?.title ||
+          msgsToShare[0]?.content?.slice(0, 48) ||
+          'Conversation TDBG AI',
+        createdAt: conversation?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+        mode:
+          activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
+            ? 'auto'
+            : activeMode,
+        isFusion: activeMode === 'fusion' || Boolean(conversation?.isFusion),
+        messages: msgsToShare,
+      };
+      const { url } = await createSharedChatLink(googleUser.uid, convSnapshot);
+      setShareLinkUrl(url);
+      const copiedOk = await copyPromptText(url);
+      if (copiedOk) {
+        setShareCopied(true);
+        if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
+        shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
+      }
+    } catch (err) {
+      const detail = err instanceof Error && err.message ? err.message : '';
+      setShareLinkError(
+        detail.includes('Aucun message')
+          ? 'Aucun message à partager.'
+          : 'Impossible de créer le lien de partage. Vérifiez votre connexion puis réessayez.'
+      );
+    } finally {
+      setShareLinkLoading(false);
+    }
+  };
+
+  const handleShare = () => {
+    if (shareMessages.length === 0) return;
+    setShareLinkUrl(null);
+    setShareLinkError(null);
+    setShareModalOpen(true);
+    if (googleUser?.uid) {
+      void handleCreateShareLink(shareMessages);
+    }
+  };
+
+  const handleCopyConversationFallback = async () => {
+    const md = shareMessages
       .map((m) => `**${m.role === 'user' ? 'Vous' : 'TDBG AI'}**\n\n${m.content}`)
       .join('\n\n---\n\n');
-    const res = await sharePromptText(md, conversation?.title || 'TDBG AI');
-    if (res === 'failed') return;
-    setShareCopied(true);
-    if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
-    shareTimerRef.current = window.setTimeout(() => setShareCopied(false), 1800);
+    await copyPromptText(md);
   };
 
   const handleStartEdit = useCallback((id: string, content: string) => {
@@ -897,30 +1595,30 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     void sendMessageRef.current(lastU.content, prev.slice(0, prev.lastIndexOf(lastU)));
   }, []);
 
-  const handleSpeak = useCallback((id: string, text: string) => {
-    if (!('speechSynthesis' in window)) return;
-    if (speakingId === id) {
-      window.speechSynthesis.cancel();
-      setSpeakingId(null);
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text.replace(/[#*`>_]/g, '').slice(0, 3000));
-    u.lang = profile.language === 'en' ? 'en-US' : profile.language === 'es' ? 'es-ES' : 'fr-FR';
-    u.onend = () => setSpeakingId(null);
-    setSpeakingId(id);
-    window.speechSynthesis.speak(u);
-  }, [profile.language, speakingId]);
+  const handleSpeak = useCallback(
+    (id: string, text: string) => {
+      if (speakingId === id) {
+        stopSpeaking();
+        setSpeakingId(null);
+        return;
+      }
+      setSpeakingId(id);
+      const ok = speakFullText(text, profile.language, {
+        onEnd: () => setSpeakingId((cur) => (cur === id ? null : cur)),
+        onError: (msg) => {
+          setSpeakingId(null);
+          setErrorMsg(msg);
+        },
+      });
+      if (!ok) setSpeakingId(null);
+    },
+    [profile.language, speakingId]
+  );
 
-  const toggleMic = () => {
+  const startDictation = useCallback(() => {
     const Rec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!Rec) {
       setErrorMsg('Dictée vocale disponible sur Chrome, Edge ou Safari.');
-      return;
-    }
-    if (listening && recRef.current) {
-      recRef.current.stop();
-      setListening(false);
       return;
     }
     try {
@@ -931,18 +1629,109 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         if (t) setInput((p) => (p ? `${p} ${t}` : t));
       };
       rec.onend = () => setListening(false);
-      rec.onerror = () => setListening(false);
+      rec.onerror = (e: any) => {
+        setListening(false);
+        if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') {
+          setErrorMsg('Accès au micro refusé. Autorisez le microphone pour utiliser la dictée.');
+        }
+      };
       recRef.current = rec;
+      setErrorMsg(null);
       rec.start();
       setListening(true);
     } catch {
       setListening(false);
     }
+  }, [profile.language]);
+
+  const shouldShowMicModal = async (): Promise<boolean> => {
+    try {
+      const saved = window.localStorage.getItem(MIC_GRANTED_STORAGE_KEY) === '1';
+      if (navigator.permissions?.query) {
+        const st = await navigator.permissions.query({
+          name: 'microphone' as PermissionName,
+        });
+        if (st.state === 'granted') return false;
+        if (st.state === 'denied') return true;
+      }
+      return !saved;
+    } catch {
+      return true;
+    }
   };
+
+  const toggleMic = async () => {
+    if (listening && recRef.current) {
+      recRef.current.stop();
+      setListening(false);
+      return;
+    }
+    if (await shouldShowMicModal()) {
+      setMicModalAction('dictation');
+      return;
+    }
+    startDictation();
+  };
+
+  const openLiveVoice = async () => {
+    window.speechSynthesis?.cancel();
+    recRef.current?.stop?.();
+    setListening(false);
+    setErrorMsg(null);
+
+    if (await shouldShowMicModal()) {
+      setMicModalAction('voice');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setVoiceStream(null);
+      setVoiceOpen(true);
+      return;
+    }
+
+    navigator.mediaDevices
+      .getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      })
+      .then((stream) => {
+        setVoiceStream(stream);
+        setVoiceOpen(true);
+      })
+      .catch(() => {
+        setMicModalAction('voice');
+      });
+  };
+
+  const handleMicGranted = useCallback(
+    (action: MicAction, stream: MediaStream) => {
+      setMicModalAction(null);
+      setErrorMsg(null);
+      if (action === 'voice') {
+        void logAnalyticsEvent(googleUser?.uid, 'voice_session', activeMode);
+        setVoiceStream(stream);
+        setVoiceOpen(true);
+      } else {
+        // Release the probe stream so SpeechRecognition can bind the mic cleanly
+        stream.getTracks().forEach((t) => t.stop());
+        startDictation();
+      }
+    },
+    [startDictation, googleUser?.uid, activeMode]
+  );
 
   const handleCloseVoice = useCallback(
     (turns: LiveTranscriptTurn[]) => {
       setVoiceOpen(false);
+      setVoiceStream((prev) => {
+        prev?.getTracks().forEach((t) => t.stop());
+        return null;
+      });
       if (turns.length === 0) return;
 
       const now = Date.now();
@@ -968,7 +1757,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         title,
         createdAt: conversation?.createdAt || now,
         updatedAt: Date.now(),
-        mode: activeMode === 'fusion' || activeMode === 'reasoning' ? 'auto' : activeMode,
+        mode:
+          activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
+            ? 'auto'
+            : activeMode,
         isFusion: activeMode === 'fusion',
         messages: merged,
       });
@@ -977,38 +1769,97 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   );
 
   const voiceHistory = useMemo(
-    () => localMessages.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+    () => localMessages.slice(-40).map((m) => ({ role: m.role, content: m.content })),
     [localMessages]
   );
 
   const isEmpty = localMessages.length === 0 && !liveStream;
 
-  const renderComposer = () => (
+  const renderComposer = (showCompanion = false, companionSize: 'sm' | 'md' | 'lg' = 'sm') => (
     <div className="mx-auto w-full max-w-[768px]">
+      {showCompanion && (
+        <div className="mb-1 flex flex-col items-center justify-center">
+          {!isEmpty && showScrollBottom && (
+            <button
+              type="button"
+              onClick={() => {
+                const el = scrollRef.current;
+                if (el) {
+                  stickBottomRef.current = true;
+                  setShowScrollBottom(false);
+                  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                } else {
+                  textareaRef.current?.focus();
+                }
+              }}
+              aria-label="Descendre en bas"
+              title="Descendre en bas"
+              className="-mb-1 inline-flex h-8 w-8 touch-manipulation items-center justify-center rounded-full border-2 border-orange-200 bg-orange-500 text-white shadow-[0_3px_12px_rgba(249,115,22,0.55)] transition-all hover:scale-105 hover:bg-orange-600 active:scale-95"
+            >
+              <ArrowDown className="h-4 w-4" strokeWidth={2.75} />
+            </button>
+          )}
+          <TdbgCompanion active={streaming} listening={listening} size={companionSize} />
+        </div>
+      )}
       {errorMsg && <p className="mb-2 px-3 text-xs text-red-500">{errorMsg}</p>}
 
       {attachments.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2 px-1">
-          {attachments.map((att) => (
-            <div
-              key={att.id}
-              className="flex items-center gap-2 rounded-2xl border border-black/10 bg-[#F4F4F4] px-2.5 py-1.5 text-xs dark:border-white/10 dark:bg-[#303030]"
-            >
-              {att.previewUrl ? (
-                <img src={att.previewUrl} alt={att.name} className="h-7 w-7 rounded-lg object-cover" />
-              ) : (
-                <FileText className="h-4 w-4 text-[#10A37F]" />
-              )}
-              <span className="max-w-[160px] truncate">{att.name}</span>
-              <button
-                type="button"
-                onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
-                className="text-[#8E8E8E] hover:text-[#0D0D0D] dark:hover:text-white"
+        <div className="mb-2.5 flex flex-wrap items-center gap-2.5 px-1">
+          {attachments.map((att) =>
+            att.kind === 'image' && att.previewUrl ? (
+              <div
+                key={att.id}
+                className="group/att relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm dark:border-white/15"
               >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
+                <button
+                  type="button"
+                  onClick={() => setPreviewPhoto({ src: att.previewUrl!, name: att.name })}
+                  className="block h-full w-full"
+                  aria-label={`Aperçu ${att.name}`}
+                >
+                  <img
+                    src={att.previewUrl}
+                    alt={att.name}
+                    className="h-full w-full object-cover"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                  aria-label={`Retirer ${att.name}`}
+                  className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white shadow-sm transition-transform hover:scale-110"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <div
+                key={att.id}
+                className="flex items-center gap-2.5 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs shadow-xs dark:border-white/12 dark:bg-[#303030]"
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                  <FileText className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="max-w-[150px] truncate font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
+                    {att.name}
+                  </p>
+                  {att.summary && (
+                    <p className="text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                  aria-label={`Retirer ${att.name}`}
+                  className="ml-1 rounded-full p-1 text-[#8E8E8E] hover:bg-black/8 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )
+          )}
         </div>
       )}
 
@@ -1023,9 +1874,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         <textarea
           ref={textareaRef}
           value={input}
+          enterKeyHint="send"
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               sendMessage();
             }
@@ -1040,53 +1892,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               : 'Poser une question'
           }
           rows={1}
-          className="w-full resize-none bg-transparent px-2.5 py-1 text-[16px] leading-relaxed text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
+          className="w-full resize-none bg-transparent px-2.5 py-1 text-[16px] leading-[1.5] text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
         />
-
-        {input.trim().length > 0 && (
-          <div className="mt-0.5 flex items-center justify-end gap-0.5 px-1 text-[11.5px] text-[#8E8E8E]">
-            <button
-              type="button"
-              onClick={() => handleCopy('draft_prompt', input)}
-              title="Copier le brouillon"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-            >
-              {copiedId === 'draft_prompt' ? (
-                <Check className="h-3 w-3 text-[#10A37F]" />
-              ) : (
-                <Copy className="h-3 w-3" />
-              )}
-              <span>{copiedId === 'draft_prompt' ? 'Copié' : 'Copier'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const el = textareaRef.current;
-                if (!el) return;
-                el.focus();
-                el.select();
-              }}
-              title="Tout sélectionner"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-            >
-              <TextSelect className="h-3 w-3" />
-              <span>Sélectionner</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleShareMessage('draft_prompt', input)}
-              title="Partager le prompt"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-            >
-              {sharedId === 'draft_prompt' ? (
-                <Check className="h-3 w-3 text-[#10A37F]" />
-              ) : (
-                <Share2 className="h-3 w-3" />
-              )}
-              <span>{sharedId === 'draft_prompt' ? 'Partagé' : 'Partager'}</span>
-            </button>
-          </div>
-        )}
 
         <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -1141,8 +1948,20 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               </button>
             )}
 
-            {activeMode === 'gauth' ? (
-              <div className="flex items-center gap-1 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
+            {activeMode === 'gauth' || imageMode ? (
+              <div className="flex flex-wrap items-center gap-1 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
+                {imageMode && activeMode !== 'gauth' && (
+                  <button
+                    type="button"
+                    onClick={() => setImageMode(false)}
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-sky-500/15 px-2.5 text-[12px] font-medium text-sky-600 dark:text-sky-400"
+                    title="Désactiver le mode image"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5" />
+                    <span>Image</span>
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
                 {ASPECT_RATIOS.map((ratio) => (
                   <button
                     key={ratio}
@@ -1159,18 +1978,20 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 ))}
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setWebSearch((v) => !v)}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors whitespace-nowrap ${
-                  webSearch
-                    ? 'bg-[#10A37F]/18 text-[#10A37F]'
-                    : 'text-[#5D5D5D] hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-white/10 dark:hover:text-white'
-                }`}
-              >
-                <Globe className="h-4 w-4" />
-                <span>Rechercher</span>
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setWebSearch((v) => !v)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors whitespace-nowrap ${
+                    webSearch
+                      ? 'bg-[#0D0D0D]/10 text-[#0D0D0D] dark:bg-white/15 dark:text-white'
+                      : 'text-[#5D5D5D] hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-white/10 dark:hover:text-white'
+                  }`}
+                >
+                  <Globe className="h-4 w-4" />
+                  <span>Rechercher</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -1211,12 +2032,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             ) : (
               <button
                 type="button"
-                onClick={() => {
-                  window.speechSynthesis?.cancel();
-                  recRef.current?.stop?.();
-                  setListening(false);
-                  setVoiceOpen(true);
-                }}
+                onClick={openLiveVoice}
                 title="Mode vocal en temps réel"
                 aria-label="Mode vocal en temps réel"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-all hover:opacity-85 active:scale-95 dark:bg-white dark:text-[#0D0D0D]"
@@ -1274,9 +2090,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             <button
               type="button"
               onClick={() => setModelOpen((o) => !o)}
-              className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[16px] font-semibold text-[#0D0D0D] transition-colors hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
+              className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[18px] font-semibold text-[#0D0D0D] transition-colors hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
             >
-              <span>{currentModeObj.name}</span>
+              <span>{activeMode === 'about' ? 'TDBG GROUP' : currentModeObj.name}</span>
               <ChevronDown className="h-4 w-4 text-[#8E8E8E]" />
             </button>
 
@@ -1315,10 +2131,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         {/* Right Header Actions (exact ChatGPT logged-out Se connecter / S'inscrire buttons) */}
         <div className="flex items-center gap-2">
           <PWAInstallButton />
-          {localMessages.length > 0 && (
+          {activeMode !== 'about' && shareMessages.length > 0 && (
             <button
               type="button"
               onClick={handleShare}
+              title="Partager un lien vers cette conversation"
               className="inline-flex items-center gap-1.5 rounded-full border border-black/10 px-3 py-1.5 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
             >
               {shareCopied ? (
@@ -1351,7 +2168,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       </header>
 
       {/* Content Viewport */}
-      {activeMode === 'fusion' ? (
+      {activeMode === 'about' ? (
+        <AboutTdbgGroupView onStartChat={onNewChat} />
+      ) : activeMode === 'fusion' ? (
         <GauthFusionView
           conversation={conversation}
           onSaveConversation={onSaveConversation}
@@ -1360,16 +2179,53 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           profile={profile}
         />
       ) : isEmpty ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-4 pb-20">
-          <h1 className="mb-8 text-center text-[28px] font-semibold tracking-tight text-[#0D0D0D] dark:text-[#ECECEC] md:text-[32px]">
-            {activeMode === 'gauth'
-              ? 'TDBG OMNI · Créez une image'
-              : activeMode === 'developer'
-              ? 'TDBG Code · Que construisons-nous ?'
-              : 'Comment puis-je vous aider ?'}
-          </h1>
+        <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-4 pb-16">
+          {/* Subtle animated ambient glow orbs decorating the welcome canvas */}
+          <div
+            aria-hidden="true"
+            className="tdbg-ambient-orb pointer-events-none absolute -left-20 top-10 h-64 w-64 rounded-full bg-emerald-500/10 blur-3xl dark:bg-emerald-500/12"
+          />
+          <div
+            aria-hidden="true"
+            className="tdbg-ambient-orb-alt pointer-events-none absolute -right-16 bottom-10 h-72 w-72 rounded-full bg-sky-500/10 blur-3xl dark:bg-sky-500/12"
+          />
 
-          {renderComposer()}
+          <div className="relative z-10 flex w-full max-w-[768px] flex-col items-center">
+            <h1 className="text-center text-[26px] font-medium leading-[1.25] tracking-[-0.02em] text-[#0D0D0D] dark:text-[#ECECEC] md:text-[32px]">
+              {activeMode === 'gauth'
+                ? 'TDBG OMNI · Créez une image'
+                : activeMode === 'developer'
+                ? 'TDBG Code · Que construisons-nous ?'
+                : (() => {
+                    const firstName = googleUser
+                      ? extractFirstName(googleUser.displayName, googleUser.email)
+                      : null;
+                    const greetingsWithName = [
+                      `Bonjour ${firstName}, comment puis-je vous aider ?`,
+                      `Quelle aventure aujourd’hui, ${firstName} ?`,
+                      `À quoi pensez-vous aujourd’hui, ${firstName} ?`,
+                      `Prêt quand vous l’êtes, ${firstName}.`,
+                    ];
+                    const greetingsAnon = [
+                      'Comment puis-je vous aider ?',
+                      'Quelle aventure aujourd’hui ?',
+                      'À quoi pensez-vous aujourd’hui ?',
+                      'Par quoi commençons-nous ?',
+                    ];
+                    return firstName
+                      ? greetingsWithName[greetingVariant % greetingsWithName.length]
+                      : greetingsAnon[greetingVariant % greetingsAnon.length];
+                  })()}
+            </h1>
+            <p className="mb-3 mt-1.5 text-center text-[13.5px] text-[#8E8E8E]">
+              {activeMode === 'gauth'
+                ? 'Images et schémas rapides · présentation épurée avec TDBG alpha'
+                : activeMode === 'developer'
+                ? 'Code HTML, React, TypeScript avec aperçu en direct'
+                : 'Textuel · Explicatif · Illustratif · Créé au Burkina Faso'}
+            </p>
+
+            {renderComposer(true, 'lg')}
 
           <div className="mt-6 flex max-w-[740px] flex-wrap items-center justify-center gap-2">
             {(activeMode === 'gauth'
@@ -1382,85 +2238,110 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 key={s.label}
                 type="button"
                 onClick={() => sendMessage(s.prompt, [])}
-                className="rounded-full border border-black/10 px-4 py-2 text-[13px] text-[#3D3D3D] transition-colors hover:bg-black/5 dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] dark:hover:text-[#ECECEC] whitespace-nowrap"
+                className="rounded-full border border-black/10 px-4 py-2 text-[14px] leading-5 text-[#3D3D3D] transition-colors hover:bg-black/5 dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] dark:hover:text-[#ECECEC] whitespace-nowrap"
               >
                 {s.label}
               </button>
             ))}
           </div>
+          </div>
         </div>
       ) : (
         <>
-          <div
-            ref={scrollRef}
-            onScroll={() => {
-              const el = scrollRef.current;
-              if (!el) return;
-              stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 110;
-            }}
-            className="flex-1 overflow-y-auto px-4 pb-6 pt-2"
-          >
-            <div className="mx-auto max-w-[768px] space-y-7">
-              <ChatMessageList
-                messages={localMessages}
-                editingId={editingId}
-                editDraft={editDraft}
-                copiedId={copiedId}
-                sharedId={sharedId}
-                speakingId={speakingId}
-                feedback={feedback}
-                language={profile.language}
-                onStartEdit={handleStartEdit}
-                onCancelEdit={handleCancelEdit}
-                onEditDraftChange={setEditDraft}
-                onEditSubmit={handleEditSubmit}
-                onCopy={handleCopy}
-                onShareMessage={handleShareMessage}
-                onToggleFeedback={handleToggleFeedback}
-                onSpeak={handleSpeak}
-                onRegenerate={handleRegenerate}
-              />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            <div
+              ref={scrollRef}
+              onScroll={() => {
+                const el = scrollRef.current;
+                if (!el) return;
+                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                stickBottomRef.current = distanceFromBottom < 110;
+                setShowScrollBottom(distanceFromBottom > 60);
+              }}
+              className="flex-1 overflow-y-auto px-4 pb-6 pt-4 sm:px-6"
+            >
+              <div className="mx-auto max-w-[768px] space-y-6">
+                <ChatMessageList
+                  messages={localMessages}
+                  editingId={editingId}
+                  editDraft={editDraft}
+                  copiedId={copiedId}
+                  sharedId={sharedId}
+                  speakingId={speakingId}
+                  feedback={feedback}
+                  language={profile.language}
+                  onStartEdit={handleStartEdit}
+                  onCancelEdit={handleCancelEdit}
+                  onEditDraftChange={setEditDraft}
+                  onEditSubmit={handleEditSubmit}
+                  onCopy={handleCopy}
+                  onShareMessage={handleShareMessage}
+                  onToggleFeedback={handleToggleFeedback}
+                  onSpeak={handleSpeak}
+                  onRegenerate={handleRegenerate}
+                  onEditImage={async (editPrompt, currentImageUrl) => {
+                    try {
+                      const ref = await imageUrlToPngBase64(currentImageUrl);
+                      void sendMessage(editPrompt, localMessages, ref, true);
+                    } catch {
+                      void sendMessage(editPrompt, localMessages, undefined, true);
+                    }
+                  }}
+                  onPreviewPhoto={(src, name) => setPreviewPhoto({ src, name })}
+                  onCancelOffline={handleCancelOfflineMessage}
+                  disabled={streaming}
+                />
 
-              {/* Isolated Live Streaming Assistant Turn */}
-              {liveStream && (
-                <article className="w-full text-[#0D0D0D] dark:text-[#ECECEC]">
-                  {liveStream.fusionColumns && liveStream.fusionColumns.length > 0 && (
-                    <div className="mb-3 grid gap-2.5 md:grid-cols-3">
-                      {liveStream.fusionColumns.map((c) => (
-                        <div
-                          key={c.id}
-                          className="rounded-xl border border-black/10 p-3 text-xs dark:border-white/10"
-                        >
-                          <p className="font-semibold">{c.engineName}</p>
-                          <p className="mt-0.5 text-[11px] text-[#8E8E8E]">
-                            {c.status === 'loading' ? 'En cours…' : c.status === 'done' ? 'Terminé' : 'Erreur'}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                {/* Isolated Live Streaming Assistant Turn */}
+                {liveStream && (
+                  <article className="w-full text-[#0D0D0D] dark:text-[#ECECEC]">
+                    {liveStream.fusionColumns && liveStream.fusionColumns.length > 0 && (
+                      <div className="mb-3 grid gap-2.5 md:grid-cols-3">
+                        {liveStream.fusionColumns.map((c) => (
+                          <div
+                            key={c.id}
+                            className="rounded-xl border border-black/10 p-3 text-xs dark:border-white/10"
+                          >
+                            <p className="font-semibold">{c.engineName}</p>
+                            <p className="mt-0.5 text-[11px] text-[#8E8E8E]">
+                              {c.status === 'loading' ? 'En cours…' : c.status === 'done' ? 'Terminé' : 'Erreur'}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
 
-                  {liveStream.content ? (
-                    <div>
-                      <MarkdownRenderer content={liveStream.content} />
-                      <span className="gpt-cursor" aria-hidden="true" />
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 py-2">
-                      <span className="h-3 w-3 rounded-full bg-[#0D0D0D] dark:bg-[#ECECEC] animate-pulse" />
-                      {liveStream.statusLabel && (
-                        <span className="text-xs text-[#8E8E8E]">{liveStream.statusLabel}</span>
-                      )}
-                    </div>
-                  )}
-                </article>
-              )}
+                    {liveStream.isCreatingImage && (
+                      <div className="mb-3">
+                        <TdbgImageSkeleton
+                          aspectRatio={liveStream.imageAspectRatio || '1:1'}
+                          label={liveStream.statusLabel || 'TDBG alpha crée votre image…'}
+                        />
+                      </div>
+                    )}
+
+                    {liveStream.content ? (
+                      <div>
+                        <MarkdownRenderer content={liveStream.content} />
+                        <span className="gpt-cursor" aria-hidden="true" />
+                      </div>
+                    ) : !liveStream.isCreatingImage ? (
+                      <div className="flex items-center gap-2 py-2">
+                        <span className="h-3 w-3 rounded-full bg-[#0D0D0D] dark:bg-[#ECECEC] animate-pulse" />
+                        {liveStream.statusLabel && (
+                          <span className="text-xs text-[#8E8E8E]">{liveStream.statusLabel}</span>
+                        )}
+                      </div>
+                    ) : null}
+                  </article>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="shrink-0 bg-white px-4 pb-3 pt-1 dark:bg-[#212121]">
-            {renderComposer()}
-            <p className="mt-2 text-center text-[11px] text-[#8E8E8E]">
+          <div className="relative shrink-0 bg-white px-4 pb-3 pt-1 sm:px-6 dark:bg-[#212121]">
+            {renderComposer(true, 'sm')}
+            <p className="mt-2 text-center text-[12px] text-[#8E8E8E]">
               TDBG AI peut faire des erreurs. Envisagez de vérifier les informations importantes.
             </p>
           </div>
@@ -1473,7 +2354,79 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         language={profile.language}
         customInstructions={profile.customInstructions}
         history={voiceHistory}
+        prewarmedStream={voiceStream}
       />
+
+      <MicPermissionModal
+        open={micModalAction !== null}
+        action={micModalAction || 'voice'}
+        onGranted={handleMicGranted}
+        onClose={() => setMicModalAction(null)}
+      />
+
+      <ShareChatModal
+        open={shareModalOpen}
+        title={conversation?.title || shareMessages[0]?.content?.slice(0, 48) || 'Conversation TDBG AI'}
+        messageCount={shareMessages.length}
+        signedIn={Boolean(googleUser)}
+        shareUrl={shareLinkUrl}
+        loading={shareLinkLoading}
+        error={shareLinkError}
+        onCreateLink={() => void handleCreateShareLink(shareMessages)}
+        onOpenAuth={() => {
+          setShareModalOpen(false);
+          onOpenAuth('login');
+        }}
+        onCopyTextFallback={handleCopyConversationFallback}
+        onClose={() => setShareModalOpen(false)}
+      />
+
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-[85] flex flex-col items-center justify-center bg-black/92 p-4"
+          onClick={() => setPreviewPhoto(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Aperçu de la photo"
+        >
+          <button
+            type="button"
+            onClick={() => setPreviewPhoto(null)}
+            aria-label="Fermer l’aperçu"
+            className="absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <img
+            src={previewPhoto.src}
+            alt={previewPhoto.name}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[78vh] max-w-full rounded-2xl object-contain shadow-2xl"
+          />
+          <p className="mt-3 max-w-md truncate text-xs text-white/75">{previewPhoto.name}</p>
+          <div
+            className="mt-3 flex flex-wrap items-center justify-center gap-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => void shareImageFile(previewPhoto.src, previewPhoto.name.replace(/\.[^.]+$/, ''), previewPhoto.name)}
+              className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-[#0D0D0D] hover:opacity-90"
+            >
+              <Share2 className="h-4 w-4" />
+              Partager
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadImageAsPng(previewPhoto.src, previewPhoto.name.replace(/\.[^.]+$/, ''))}
+              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25"
+            >
+              <Download className="h-4 w-4" />
+              Télécharger
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

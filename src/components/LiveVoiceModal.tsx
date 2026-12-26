@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { TdbgCompanion } from './TdbgCompanion.tsx';
 import {
   LiveVoiceController,
   type LiveTranscriptTurn,
@@ -29,6 +30,7 @@ interface LiveVoiceModalProps {
   language: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   customInstructions?: string;
+  prewarmedStream?: MediaStream | null;
 }
 
 export function LiveVoiceModal({
@@ -37,6 +39,7 @@ export function LiveVoiceModal({
   language,
   history,
   customInstructions,
+  prewarmedStream,
 }: LiveVoiceModalProps) {
   const [status, setStatus] = useState<LiveVoiceStatus>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -68,7 +71,7 @@ export function LiveVoiceModal({
   }, []);
 
   const startSession = useCallback(
-    (selectedVoice: string) => {
+    (selectedVoice: string, streamOverride?: MediaStream | null) => {
       controllerRef.current?.disconnect();
       setErrorMsg(null);
       setStatus('connecting');
@@ -81,6 +84,7 @@ export function LiveVoiceModal({
         language,
         history,
         customInstructions,
+        prewarmedStream: streamOverride,
         onStatus: (nextStatus, err) => {
           setStatus(nextStatus);
           if (err) setErrorMsg(err);
@@ -121,7 +125,11 @@ export function LiveVoiceModal({
     if (!open) return;
     turnsRef.current = [];
     setMuted(false);
-    startSession(voiceName);
+
+    // Defer socket creation by one micro-tick so React StrictMode double-mount cancels before opening a throwaway WS
+    const bootTimer = window.setTimeout(() => {
+      startSession(voiceName, prewarmedStream);
+    }, 30);
 
     const animate = () => {
       const lv = levelsRef.current;
@@ -142,6 +150,7 @@ export function LiveVoiceModal({
     rafRef.current = requestAnimationFrame(animate);
 
     return () => {
+      window.clearTimeout(bootTimer);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       controllerRef.current?.disconnect();
       controllerRef.current = null;
@@ -169,7 +178,7 @@ export function LiveVoiceModal({
   const handleSelectVoice = (nextVoice: string) => {
     setVoiceName(nextVoice);
     setVoiceMenuOpen(false);
-    startSession(nextVoice);
+    startSession(nextVoice, prewarmedStream);
   };
 
   const statusText =
@@ -231,7 +240,7 @@ export function LiveVoiceModal({
                 <div className="fixed inset-0 z-10" onClick={() => setVoiceMenuOpen(false)} />
                 <div className="absolute right-0 top-full z-20 mt-2 w-56 rounded-2xl border border-black/10 bg-white p-1.5 shadow-2xl dark:border-white/10 dark:bg-[#2F2F2F]">
                   <p className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#8E8E8E]">
-                    Voix Gemini Live
+                    Voix TDBG AI
                   </p>
                   {VOICE_OPTIONS.map((v) => (
                     <button
@@ -315,9 +324,25 @@ export function LiveVoiceModal({
           </div>
         </div>
 
+        {/* Animated TDBG alpha mascot reacting to voice */}
+        <div className="mt-4">
+          <TdbgCompanion
+            size="sm"
+            active={status === 'speaking'}
+            listening={status === 'listening'}
+            labelText={
+              status === 'speaking'
+                ? 'TDBG alpha parle…'
+                : status === 'listening'
+                ? 'TDBG alpha vous écoute'
+                : 'TDBG alpha'
+            }
+          />
+        </div>
+
         {/* Status label */}
         <p
-          className={`mt-8 text-center text-[15px] font-medium ${
+          className={`mt-3 text-center text-[15px] font-medium ${
             status === 'error' ? 'max-w-md text-red-500' : 'text-[#5D5D5D] dark:text-[#B4B4B4]'
           }`}
         >
@@ -375,7 +400,7 @@ export function LiveVoiceModal({
         </div>
 
         <p className="text-[12px] text-[#8E8E8E]">
-          Conversation vocale en temps réel propulsée par Gemini Live
+          Conversation vocale en temps réel · TDBG FOUNDATION
         </p>
       </div>
     </div>

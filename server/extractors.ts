@@ -8,11 +8,11 @@ export interface ExtractionResult {
   summary: string;
 }
 
-const MAX_EXTRACTED_CHARS = 35000;
+const MAX_EXTRACTED_CHARS = 120_000;
 
 function truncate(str: string): string {
   if (str.length <= MAX_EXTRACTED_CHARS) return str;
-  return `${str.slice(0, MAX_EXTRACTED_CHARS)}\n\n[... Contenu tronqué à ${MAX_EXTRACTED_CHARS} caractères pour respecter les limites de contexte ...]`;
+  return `${str.slice(0, MAX_EXTRACTED_CHARS)}\n\n[... Document très volumineux : premiers ${MAX_EXTRACTED_CHARS} caractères extraits ...]`;
 }
 
 function decodeXmlEntities(str: string): string {
@@ -76,25 +76,29 @@ async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheet
   const sections: string[] = [];
   let totalRows = 0;
 
-  for (let i = 0; i < Math.min(sheetFiles.length, 6); i++) {
+  for (let i = 0; i < Math.min(sheetFiles.length, 25); i++) {
     const xml = await zip.files[sheetFiles[i]].async('string');
     const rowMatches = xml.match(/<row\b[\s\S]*?<\/row>/g) || [];
     totalRows += rowMatches.length;
 
     const lines: string[] = [];
-    for (const rowXml of rowMatches.slice(0, 150)) {
+    for (const rowXml of rowMatches.slice(0, 1000)) {
       const cellMatches = rowXml.match(/<c\b[\s\S]*?<\/c>/g) || [];
       const values: string[] = [];
       for (const cellXml of cellMatches) {
         const typeMatch = cellXml.match(/\bt="([^"]+)"/);
         const cellType = typeMatch?.[1] || '';
         const valMatch = cellXml.match(/<v[^>]*>([\s\S]*?)<\/v>/);
-        const inlineMatch = cellXml.match(/<is[\s\S]*?<t[^>]*>([\s\S]*?)<\/t>[\s\S]*?<\/is>/);
+        const inlineBlock = cellXml.match(/<is\b[^>]*>([\s\S]*?)<\/is>/);
         if (cellType === 's' && valMatch) {
           const idx = parseInt(valMatch[1], 10);
           values.push(sharedStrings[idx] ?? '');
-        } else if (cellType === 'inlineStr' && inlineMatch) {
-          values.push(decodeXmlEntities(inlineMatch[1]));
+        } else if (cellType === 'inlineStr' && inlineBlock) {
+          const tParts = inlineBlock[1].match(/<t[^>]*>([\s\S]*?)<\/t>/g) || [];
+          const joined = tParts
+            .map((t) => decodeXmlEntities(t.replace(/<[^>]+>/g, '')))
+            .join('');
+          values.push(joined);
         } else if (valMatch) {
           values.push(decodeXmlEntities(valMatch[1]));
         }
@@ -114,6 +118,17 @@ async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheet
   };
 }
 
+export class UserFacingFileError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserFacingFileError';
+  }
+}
+
+function isPdfBuffer(buffer: Buffer): boolean {
+  return buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+}
+
 export async function extractFileContent(opts: {
   name: string;
   mimeType: string;
@@ -130,12 +145,26 @@ export async function extractFileContent(opts: {
     };
   }
 
-  // PDF -> native Gemini document block
-  if (opts.mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
+  // PDF -> native Gemini document block (also catch PDFs with generic mimeType)
+  if (opts.mimeType === 'application/pdf' || lowerName.endsWith('.pdf') || isPdfBuffer(buffer)) {
     return {
       kind: 'pdf',
       summary: `Document PDF · ${Math.max(1, Math.round(buffer.length / 1024))} Ko`,
     };
+  }
+
+  // Reject legacy binary Office formats cleanly with actionable guidance
+  if (/\.(doc|xls|ppt)$/i.test(lowerName) && !/\.(docx|xlsx|pptx)$/i.test(lowerName)) {
+    throw new UserFacingFileError(
+      `L'ancien format "${opts.name}" n'est pas lisible directement. Enregistrez-le en .docx, .xlsx, .pptx ou PDF.`
+    );
+  }
+
+  // Reject unsupported heavy binary archives/media cleanly
+  if (/\.(zip|rar|7z|mp3|mp4|wav|avi|mov|exe|apk|dmg|iso)$/i.test(lowerName)) {
+    throw new UserFacingFileError(
+      `Le format de "${opts.name}" n'est pas pris en charge directement. Envoyez un PDF, une image, un document Office ou un fichier texte.`
+    );
   }
 
   // Word (.docx)
@@ -143,14 +172,20 @@ export async function extractFileContent(opts: {
     lowerName.endsWith('.docx') ||
     opts.mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
   ) {
-    const result = await mammoth.extractRawText({ buffer });
-    const text = result.value.trim();
-    const words = text ? text.split(/\s+/).length : 0;
-    return {
-      kind: 'document',
-      extractedText: truncate(text),
-      summary: `Word (.docx) · ~${words} mots extraits`,
-    };
+    try {
+      const result = await mammoth.extractRawText({ buffer });
+      const text = result.value.trim();
+      const words = text ? text.split(/\s+/).length : 0;
+      return {
+        kind: 'document',
+        extractedText: truncate(text),
+        summary: `Word (.docx) · ~${words} mots extraits`,
+      };
+    } catch {
+      throw new UserFacingFileError(
+        `Impossible de lire le document Word "${opts.name}" (fichier endommagé ou protégé par mot de passe).`
+      );
+    }
   }
 
   // Excel (.xlsx) via safe JSZip XML reader
@@ -158,12 +193,18 @@ export async function extractFileContent(opts: {
     lowerName.endsWith('.xlsx') ||
     opts.mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
   ) {
-    const parsed = await extractXlsxWithZip(buffer);
-    return {
-      kind: 'spreadsheet',
-      extractedText: truncate(parsed.text),
-      summary: `Excel (.xlsx) · ${parsed.sheetCount} feuille(s), ~${parsed.rowCount} lignes`,
-    };
+    try {
+      const parsed = await extractXlsxWithZip(buffer);
+      return {
+        kind: 'spreadsheet',
+        extractedText: truncate(parsed.text),
+        summary: `Excel (.xlsx) · ${parsed.sheetCount} feuille(s), ~${parsed.rowCount} lignes`,
+      };
+    } catch {
+      throw new UserFacingFileError(
+        `Impossible de lire le classeur Excel "${opts.name}" (fichier endommagé ou protégé par mot de passe).`
+      );
+    }
   }
 
   // CSV / TSV
@@ -172,7 +213,7 @@ export async function extractFileContent(opts: {
     const rows = decoded.split(/\r?\n/).filter((r) => r.trim().length > 0);
     return {
       kind: 'spreadsheet',
-      extractedText: truncate(rows.slice(0, 250).join('\n')),
+      extractedText: truncate(rows.slice(0, 2000).join('\n')),
       summary: `Tableau CSV · ${rows.length} ligne(s)`,
     };
   }
@@ -182,30 +223,36 @@ export async function extractFileContent(opts: {
     lowerName.endsWith('.pptx') ||
     opts.mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
   ) {
-    const zip = await JSZip.loadAsync(buffer);
-    const slideFiles = Object.keys(zip.files)
-      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
-      .sort((a, b) => {
-        const na = parseInt(a.match(/(\d+)/)?.[1] || '0', 10);
-        const nb = parseInt(b.match(/(\d+)/)?.[1] || '0', 10);
-        return na - nb;
-      });
+    try {
+      const zip = await JSZip.loadAsync(buffer);
+      const slideFiles = Object.keys(zip.files)
+        .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+        .sort((a, b) => {
+          const na = parseInt(a.match(/(\d+)/)?.[1] || '0', 10);
+          const nb = parseInt(b.match(/(\d+)/)?.[1] || '0', 10);
+          return na - nb;
+        });
 
-    const slides: string[] = [];
-    for (const file of slideFiles.slice(0, 40)) {
-      const xml = await zip.files[file].async('string');
-      const cleaned = stripXmlTags(xml);
-      const num = file.match(/(\d+)/)?.[1] || '?';
-      if (cleaned) {
-        slides.push(`### Diapositive ${num}\n${cleaned}`);
+      const slides: string[] = [];
+      for (const file of slideFiles.slice(0, 120)) {
+        const xml = await zip.files[file].async('string');
+        const cleaned = stripXmlTags(xml);
+        const num = file.match(/(\d+)/)?.[1] || '?';
+        if (cleaned) {
+          slides.push(`### Diapositive ${num}\n${cleaned}`);
+        }
       }
-    }
 
-    return {
-      kind: 'presentation',
-      extractedText: truncate(slides.join('\n\n')),
-      summary: `PowerPoint (.pptx) · ${slideFiles.length} diapositive(s) lue(s)`,
-    };
+      return {
+        kind: 'presentation',
+        extractedText: truncate(slides.join('\n\n')),
+        summary: `PowerPoint (.pptx) · ${slideFiles.length} diapositive(s) lue(s)`,
+      };
+    } catch {
+      throw new UserFacingFileError(
+        `Impossible de lire la présentation PowerPoint "${opts.name}" (fichier endommagé ou protégé).`
+      );
+    }
   }
 
   // Plain text / code / markdown / json

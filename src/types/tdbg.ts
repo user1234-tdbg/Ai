@@ -79,11 +79,12 @@ export interface ChatMessage {
   fallbackNotice?: string;
   thinkingLevel?: ThinkingLevel;
   sources?: CitationSource[];
-  attachments?: Omit<Attachment, 'dataBase64' | 'previewUrl'>[];
+  attachments?: Omit<Attachment, 'dataBase64'>[];
   fusionColumns?: FusionColumnResult[];
   imageDataUrl?: string;
   isError?: boolean;
   isStreaming?: boolean;
+  pendingOffline?: boolean;
 }
 
 export interface Conversation {
@@ -93,6 +94,7 @@ export interface Conversation {
   updatedAt: number;
   mode: ModelEngineId;
   isFusion?: boolean;
+  pinned?: boolean;
   messages: ChatMessage[];
 }
 

@@ -1,3 +1,25 @@
+function dispatchChunk(chunk: string, onEvent: (event: string, data: any) => void) {
+  let eventName = 'message';
+  const dataLines: string[] = [];
+
+  for (const line of chunk.split(/\r?\n/)) {
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim();
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trim());
+    }
+  }
+
+  if (dataLines.length > 0) {
+    const raw = dataLines.join('\n');
+    try {
+      onEvent(eventName, JSON.parse(raw));
+    } catch {
+      onEvent(eventName, { text: raw });
+    }
+  }
+}
+
 export async function consumeSSE(
   response: Response,
   onEvent: (event: string, data: any) => void
@@ -12,32 +34,23 @@ export async function consumeSSE(
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+    if (value) {
+      buffer += decoder.decode(value, { stream: !done });
+    }
 
-    const chunks = buffer.split('\n\n');
+    const chunks = buffer.split(/\r?\n\r?\n/);
     buffer = chunks.pop() ?? '';
 
     for (const chunk of chunks) {
-      let eventName = 'message';
-      const dataLines: string[] = [];
+      dispatchChunk(chunk, onEvent);
+    }
 
-      for (const line of chunk.split('\n')) {
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trim());
-        }
+    if (done) {
+      // Flush any trailing SSE event even if the final \n\n delimiter was stripped
+      if (buffer.trim()) {
+        dispatchChunk(buffer, onEvent);
       }
-
-      if (dataLines.length > 0) {
-        const raw = dataLines.join('\n');
-        try {
-          onEvent(eventName, JSON.parse(raw));
-        } catch {
-          onEvent(eventName, { text: raw });
-        }
-      }
+      break;
     }
   }
 }

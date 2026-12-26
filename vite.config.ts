@@ -24,9 +24,9 @@ export default defineConfig(() => {
           name: 'TDBG AI — Assistant IA Universel',
           short_name: 'TDBG AI',
           description:
-            'Assistant IA universel : TDBG AI, TDBG ASTRA.2.0 (équations BAC), TDBG OMNI, TDBG Code et mode vocal en temps réel.',
-          theme_color: '#030711',
-          background_color: '#030711',
+            'Assistant IA universel créé au Burkina Faso : TDBG AI, TDBG ASTRA.2.0 (équations BAC), TDBG OMNI, TDBG Code et mode vocal en temps réel.',
+          theme_color: '#020806',
+          background_color: '#020806',
           display: 'standalone',
           orientation: 'portrait-primary',
           start_url: '/',
@@ -54,11 +54,24 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,ttf}'],
-          // Always route live backend APIs and voice WebSockets straight to the server
-          navigateFallbackDenylist: [/^\/api\//],
+          globPatterns: ['**/*.{js,css,ico,png,jpg,svg,woff,woff2,ttf}'],
+          // Fetch fresh HTML network-first on every load so updates appear immediately
+          navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({request}) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'pages-cache',
+                networkTimeoutSeconds: 3,
+                expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
             {
               urlPattern: /^\/api\/.*/i,
               handler: 'NetworkOnly',
@@ -84,7 +97,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -110,12 +123,13 @@ export default defineConfig(() => {
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react', 'katex'],
     },
     resolve: {
-      dedupe: ['react', 'react-dom'],
+      dedupe: ['react', 'react-dom', 'katex'],
       alias: {
         '@': path.resolve(__dirname, '.'),
+        katex: path.resolve(__dirname, 'node_modules/katex'),
       },
     },
     server: {

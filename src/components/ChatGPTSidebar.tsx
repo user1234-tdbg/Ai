@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Code2,
   GitMerge,
   Image as ImageIcon,
@@ -10,6 +11,8 @@ import {
   PanelLeftClose,
   Pencil,
   PenSquare,
+  Pin,
+  PinOff,
   Search,
   Settings,
   Sparkles,
@@ -21,7 +24,7 @@ import { ASSETS } from '../lib/constants.ts';
 import type { GoogleAccountInfo } from '../lib/auth.ts';
 import type { Conversation, ModelEngineId, UserProfile } from '../types/tdbg.ts';
 
-export type ActiveChatMode = ModelEngineId | 'fusion' | 'reasoning';
+export type ActiveChatMode = ModelEngineId | 'fusion' | 'reasoning' | 'about';
 
 interface ChatGPTSidebarProps {
   mobileOpen: boolean;
@@ -33,6 +36,7 @@ interface ChatGPTSidebarProps {
   activeMode: ActiveChatMode;
   onSelectConversation: (id: string) => void;
   onRenameConversation: (id: string, title: string) => void;
+  onTogglePinConversation: (id: string) => void;
   onDeleteConversation: (id: string) => void;
   onNewChat: (mode?: ActiveChatMode) => void;
   onOpenSearch: () => void;
@@ -93,6 +97,7 @@ const GPT_SHORTCUTS: Array<{
   { id: 'fusion', label: 'TDBG ASTRA.2.0', icon: GitMerge },
   { id: 'gauth', label: 'TDBG OMNI', icon: Layers },
   { id: 'developer', label: 'TDBG Code', icon: Code2 },
+  { id: 'about', label: 'À PROPOS DE TDBG GROUP', icon: Building2 },
 ];
 
 export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
@@ -105,6 +110,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   activeMode,
   onSelectConversation,
   onRenameConversation,
+  onTogglePinConversation,
   onDeleteConversation,
   onNewChat,
   onOpenSearch,
@@ -118,14 +124,20 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   onToggleTheme,
 }: ChatGPTSidebarProps) {
   const [menuConvId, setMenuConvId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
-  const grouped = useMemo(() => {
-    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-    return groupByDate(sorted);
+  const { pinnedList, grouped } = useMemo(() => {
+    const pinned = conversations
+      .filter((c) => c.pinned)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    const unpinned = conversations
+      .filter((c) => !c.pinned)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return { pinnedList: pinned, grouped: groupByDate(unpinned) };
   }, [conversations]);
 
   useEffect(() => {
@@ -139,6 +151,161 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
     if (trimmed) onRenameConversation(id, trimmed);
     setRenamingId(null);
     setRenameDraft('');
+  };
+
+  const renderConversationRow = (conv: Conversation) => {
+    const isActive = conv.id === activeConversationId;
+    const isRenaming = renamingId === conv.id;
+    const isMenuOpen = menuConvId === conv.id;
+    const isConfirmingDelete = confirmDeleteId === conv.id;
+
+    return (
+      <li
+        key={conv.id}
+        className={`group relative flex items-center rounded-lg transition-colors ${
+          isActive
+            ? 'bg-black/8 dark:bg-[#212121]'
+            : 'hover:bg-black/5 dark:hover:bg-[#212121]/70'
+        }`}
+      >
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            type="text"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => commitRename(conv.id)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitRename(conv.id);
+              if (e.key === 'Escape') {
+                setRenamingId(null);
+                setRenameDraft('');
+              }
+            }}
+            className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[14px] leading-5 text-[#0D0D0D] ring-1 ring-[#10A37F] focus:outline-none dark:bg-[#2F2F2F] dark:text-white"
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectConversation(conv.id);
+                onCloseMobile();
+              }}
+              className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2.5 py-2 pr-9 text-left text-[14px] leading-5 ${
+                isActive
+                  ? 'text-[#0D0D0D] dark:text-white'
+                  : 'text-[#0D0D0D]/90 dark:text-[#ECECEC]'
+              }`}
+            >
+              {conv.pinned && (
+                <Pin className="h-3.5 w-3.5 shrink-0 text-[#10A37F]" aria-hidden="true" />
+              )}
+              <span className="truncate">{conv.title || 'Nouveau chat'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmDeleteId(null);
+                setMenuConvId(isMenuOpen ? null : conv.id);
+              }}
+              aria-label="Options du chat"
+              title="Options du chat"
+              className={`absolute right-1 touch-manipulation rounded-md p-1.5 text-[#8E8E8E] transition-opacity hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white ${
+                isMenuOpen || isActive
+                  ? 'opacity-100'
+                  : 'opacity-75 lg:opacity-0 lg:group-hover:opacity-100 lg:focus-visible:opacity-100'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {isMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onClick={() => {
+                    setMenuConvId(null);
+                    setConfirmDeleteId(null);
+                  }}
+                />
+                <div className="absolute right-0 top-full z-50 mt-1 w-44 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-[#2F2F2F]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuConvId(null);
+                      setConfirmDeleteId(null);
+                      onTogglePinConversation(conv.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                  >
+                    {conv.pinned ? (
+                      <>
+                        <PinOff className="h-3.5 w-3.5" />
+                        Désépingler
+                      </>
+                    ) : (
+                      <>
+                        <Pin className="h-3.5 w-3.5" />
+                        Épingler
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuConvId(null);
+                      setConfirmDeleteId(null);
+                      setRenamingId(conv.id);
+                      setRenameDraft(conv.title);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Renommer
+                  </button>
+                  <div className="my-0.5 border-t border-black/8 dark:border-white/8" />
+                  {isConfirmingDelete ? (
+                    <div className="flex items-center gap-1 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuConvId(null);
+                          setConfirmDeleteId(null);
+                          onDeleteConversation(conv.id);
+                        }}
+                        className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-red-600 px-2 py-1.5 text-xs font-medium text-white hover:bg-red-700"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Confirmer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="rounded-lg px-2 py-1.5 text-xs text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+                      >
+                        Non
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(conv.id)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Supprimer
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </li>
+    );
   };
 
   return (
@@ -243,7 +410,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
 
           {/* GPTs-style TDBG Shortcuts */}
           <div className="space-y-0.5 pb-4">
-            <p className="px-2.5 pb-1 text-[12px] font-medium text-[#8E8E8E]">Explorer</p>
+            <p className="px-2.5 pb-1 text-[12px] font-semibold text-[#8E8E8E]">Explorer</p>
             <button
               type="button"
               onClick={() => {
@@ -292,118 +459,34 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
             })}
           </div>
 
-          {/* Date-Grouped Chats */}
+          {/* Pinned & Date-Grouped Chats */}
           <div>
-            {grouped.length === 0 ? (
+            {pinnedList.length === 0 && grouped.length === 0 ? (
               <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">Aucun chat pour le moment</p>
             ) : (
-              grouped.map((group) => (
-                <div key={group.key} className="mb-3">
-                  <p className="px-2.5 pb-1 pt-2 text-[12px] font-medium text-[#8E8E8E]">
-                    {group.label}
-                  </p>
-                  <ul className="space-y-0.5">
-                    {group.list.map((conv) => {
-                      const isActive = conv.id === activeConversationId;
-                      const isRenaming = renamingId === conv.id;
-                      const isMenuOpen = menuConvId === conv.id;
-                      return (
-                        <li
-                          key={conv.id}
-                          className={`group relative flex items-center rounded-lg transition-colors ${
-                            isActive
-                              ? 'bg-black/8 dark:bg-[#212121]'
-                              : 'hover:bg-black/5 dark:hover:bg-[#212121]/70'
-                          }`}
-                        >
-                          {isRenaming ? (
-                            <input
-                              ref={renameInputRef}
-                              type="text"
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              onBlur={() => commitRename(conv.id)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') commitRename(conv.id);
-                                if (e.key === 'Escape') {
-                                  setRenamingId(null);
-                                  setRenameDraft('');
-                                }
-                              }}
-                              className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[13.5px] text-[#0D0D0D] ring-1 ring-[#10A37F] focus:outline-none dark:bg-[#2F2F2F] dark:text-white"
-                            />
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onSelectConversation(conv.id);
-                                  onCloseMobile();
-                                }}
-                                className={`flex min-w-0 flex-1 items-center rounded-lg px-2.5 py-2 pr-8 text-left text-[13.5px] ${
-                                  isActive
-                                    ? 'text-[#0D0D0D] dark:text-white'
-                                    : 'text-[#2D2D2D] dark:text-[#ECECEC]/90'
-                                }`}
-                              >
-                                <span className="truncate">{conv.title || 'Nouveau chat'}</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setMenuConvId(isMenuOpen ? null : conv.id);
-                                }}
-                                aria-label="Options du chat"
-                                className={`absolute right-1 rounded-md p-1 text-[#8E8E8E] transition-opacity hover:text-[#0D0D0D] dark:hover:text-white ${
-                                  isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                                }`}
-                              >
-                                <MoreHorizontal className="h-4 w-4" />
-                              </button>
-
-                              {isMenuOpen && (
-                                <>
-                                  <div
-                                    className="fixed inset-0 z-40"
-                                    onClick={() => setMenuConvId(null)}
-                                  />
-                                  <div className="absolute right-0 top-full z-50 mt-1 w-40 rounded-xl border border-black/10 bg-white p-1 shadow-xl dark:border-white/10 dark:bg-[#2F2F2F]">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setMenuConvId(null);
-                                        setRenamingId(conv.id);
-                                        setRenameDraft(conv.title);
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                      Renommer
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setMenuConvId(null);
-                                        onDeleteConversation(conv.id);
-                                      }}
-                                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                      Supprimer
-                                    </button>
-                                  </div>
-                                </>
-                              )}
-                            </>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              ))
+              <>
+                {pinnedList.length > 0 && (
+                  <div className="mb-3">
+                    <p className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[12px] font-semibold text-[#8E8E8E]">
+                      <Pin className="h-3 w-3 text-[#10A37F]" />
+                      Épinglés
+                    </p>
+                    <ul className="space-y-0.5">
+                      {pinnedList.map(renderConversationRow)}
+                    </ul>
+                  </div>
+                )}
+                {grouped.map((group) => (
+                  <div key={group.key} className="mb-3">
+                    <p className="px-2.5 pb-1 pt-2 text-[12px] font-semibold text-[#8E8E8E]">
+                      {group.label}
+                    </p>
+                    <ul className="space-y-0.5">
+                      {group.list.map(renderConversationRow)}
+                    </ul>
+                  </div>
+                ))}
+              </>
             )}
           </div>
         </div>

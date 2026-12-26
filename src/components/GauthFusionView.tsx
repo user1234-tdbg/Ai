@@ -18,12 +18,17 @@ import {
   Sparkles,
   Telescope,
   TextSelect,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
+import { imageUrlToPngBase64 } from '../lib/imageGallery.ts';
+import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
 import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
+import { speakFullText, stopSpeaking } from '../lib/ttsPlayer.ts';
 import { consumeSSE } from '../lib/sse.ts';
 import type {
   Attachment,
@@ -34,7 +39,9 @@ import type {
 } from '../types/tdbg.ts';
 import type { ActiveChatMode } from './ChatGPTSidebar.tsx';
 import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
-import { MarkdownRenderer } from './MarkdownRenderer.tsx';
+import { GeneratedImageCard, TdbgImageSkeleton } from './GeneratedImageCard.tsx';
+import { FormulaText, MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
+import { TdbgCompanion } from './TdbgCompanion.tsx';
 
 interface GauthFusionViewProps {
   conversation: Conversation | null;
@@ -116,7 +123,7 @@ export const GauthFusionView = memo(function GauthFusionView({
 
   // Solver state
   const [prompt, setPrompt] = useState('');
-  const [attachment, setAttachment] = useState<Attachment | null>(null);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [solving, setSolving] = useState(false);
@@ -124,12 +131,13 @@ export const GauthFusionView = memo(function GauthFusionView({
   const [solution, setSolution] = useState('');
   const [followUpStream, setFollowUpStream] = useState<string | null>(null);
   const [solvedPrompt, setSolvedPrompt] = useState('');
-  const [solvedImagePreview, setSolvedImagePreview] = useState<string | null>(null);
+  const [solvedImagePreviews, setSolvedImagePreviews] = useState<string[]>([]);
   const [followUp, setFollowUp] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [sharedKey, setSharedKey] = useState<string | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
   const [editingTarget, setEditingTarget] = useState<
     null | { kind: 'main' } | { kind: 'followup'; index: number }
   >(null);
@@ -197,14 +205,26 @@ export const GauthFusionView = memo(function GauthFusionView({
   };
 
   const scheduleStreamFlush = () => {
-    const elapsed = performance.now() - lastFlushRef.current;
-    if (elapsed >= 32) {
+    const now = performance.now();
+    if (lastFlushRef.current === 0) {
+      lastFlushRef.current = now;
+      const buf = streamBufRef.current;
+      if (buf) {
+        if (buf.isFollowUp) setFollowUpStream(buf.text);
+        else setSolution(buf.text);
+      }
+      return;
+    }
+    const elapsed = now - lastFlushRef.current;
+    if (elapsed >= 65) {
       commitStreamFlush();
-    } else if (flushTimerRef.current === null) {
+      return;
+    }
+    if (flushTimerRef.current === null) {
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitStreamFlush();
-      }, 32 - elapsed);
+      }, Math.max(16, 65 - elapsed));
     }
   };
 
@@ -221,7 +241,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       setSolvedPrompt(firstUser?.content || '');
       setSolution(firstAst?.content || '');
       if (switched) {
-        setSolvedImagePreview(null);
+        setSolvedImagePreviews([]);
         setFollowUpStream(null);
         setSolveError(null);
       }
@@ -232,7 +252,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       setSolvedPrompt('');
       setSolution('');
       setFollowUpStream(null);
-      setSolvedImagePreview(null);
+      setSolvedImagePreviews([]);
     }
   }, [conversation?.id, conversation?.isFusion, conversation?.messages, solving]);
 
@@ -241,6 +261,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       abortRef.current?.abort();
       quizAbortRef.current?.abort();
       cardsAbortRef.current?.abort();
+      stopSpeaking();
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
       clearStreamTimers();
@@ -263,25 +284,78 @@ export const GauthFusionView = memo(function GauthFusionView({
     shareTimerRef.current = window.setTimeout(() => setSharedKey(null), 1800);
   };
 
+  const handleSpeakAnswer = (key: string, text: string) => {
+    if (speakingKey === key) {
+      stopSpeaking();
+      setSpeakingKey(null);
+      return;
+    }
+    setSpeakingKey(key);
+    const ok = speakFullText(text, profile.language, {
+      onEnd: () => setSpeakingKey((cur) => (cur === key ? null : cur)),
+      onError: () => setSpeakingKey((cur) => (cur === key ? null : cur)),
+    });
+    if (!ok) {
+      setSpeakingKey(null);
+    }
+  };
+
   const handleImageFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setSolveError(null);
     setUploading(true);
     try {
-      const file = files[0];
-      const att = await processUploadedFile(file);
-      setAttachment(att);
-      onRecordFile({
-        id: att.id,
-        name: att.name,
-        mimeType: att.mimeType,
-        size: att.size,
-        kind: att.kind,
-        summary: att.summary,
-        uploadedAt: Date.now(),
-      });
-    } catch (err) {
-      setSolveError(err instanceof Error ? err.message : 'Impossible de charger la photo.');
+      const selected = Array.from(files);
+      const remainingSlots = Math.max(0, 12 - attachments.length);
+      if (remainingSlots === 0) {
+        setSolveError('Maximum 12 photos ou fichiers par envoi.');
+        return;
+      }
+      const toProcess = selected.slice(0, Math.min(10, remainingSlots));
+      const next: Attachment[] = [];
+      const failures: string[] = [];
+      const CONCURRENCY = 3;
+      for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
+        const chunk = toProcess.slice(i, i + CONCURRENCY);
+        const results = await Promise.allSettled(
+          chunk.map(async (file) => {
+            const att = await processUploadedFile(file);
+            return { att, file };
+          })
+        );
+        results.forEach((res, idx) => {
+          const file = chunk[idx];
+          if (res.status === 'fulfilled') {
+            const { att } = res.value;
+            next.push(att);
+            onRecordFile({
+              id: att.id,
+              name: att.name,
+              mimeType: att.mimeType,
+              size: att.size,
+              kind: att.kind,
+              summary: att.summary,
+              uploadedAt: Date.now(),
+            });
+          } else {
+            const err = res.reason;
+            failures.push(
+              err instanceof Error ? err.message : `Impossible de charger "${file.name}".`
+            );
+          }
+        });
+      }
+      if (next.length > 0) {
+        setAttachments((prev) => [...prev, ...next].slice(0, 12));
+      }
+      if (selected.length > toProcess.length) {
+        failures.push(
+          `${selected.length - toProcess.length} fichier(s) ignoré(s) (limite : 12 par envoi).`
+        );
+      }
+      if (failures.length > 0) {
+        setSolveError(failures.join(' '));
+      }
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -294,11 +368,13 @@ export const GauthFusionView = memo(function GauthFusionView({
   const runSolve = async (
     textOverride?: string,
     isFollowUp = false,
-    historyOverride?: ChatMessage[]
+    historyOverride?: ChatMessage[],
+    referenceImageOverride?: { dataBase64: string; mimeType: string },
+    forceImageGen = false
   ) => {
     const question = (textOverride ?? prompt).trim();
-    const attToSend = attachment;
-    if (!question && !attToSend) return;
+    const attsToSend = attachments;
+    if ((!question && attsToSend.length === 0) || solving) return;
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -310,8 +386,12 @@ export const GauthFusionView = memo(function GauthFusionView({
         ? convId
         : `c_${now}_${Math.random().toString(36).slice(2, 6)}`;
     const userContent = isFollowUp
-      ? question
-      : question || `Résous l’exercice sur la photo (${subject}, niveau ${level}).`;
+      ? question || 'Analyse ces pièces jointes.'
+      : question ||
+        (attsToSend.length > 1
+          ? `Résous intégralement tous les exercices sur ces ${attsToSend.length} photos/fichiers (${subject}, niveau ${level}).`
+          : `Résous l’exercice sur la photo ou le fichier (${subject}, niveau ${level}).`);
+    const wantsImage = forceImageGen || isImageGenerationPrompt(userContent);
 
     const displayPrompt = isFollowUp
       ? solvedPrompt
@@ -322,18 +402,10 @@ export const GauthFusionView = memo(function GauthFusionView({
       role: 'user',
       content: isFollowUp ? userContent : displayPrompt,
       createdAt: now,
-      attachments: attToSend
-        ? [
-            {
-              id: attToSend.id,
-              name: attToSend.name,
-              mimeType: attToSend.mimeType,
-              size: attToSend.size,
-              kind: attToSend.kind,
-              summary: attToSend.summary,
-            },
-          ]
-        : undefined,
+      attachments:
+        attsToSend.length > 0
+          ? attsToSend.map(({ dataBase64: _d, ...rest }) => rest)
+          : undefined,
     };
 
     const nextHistory = isFollowUp
@@ -342,7 +414,9 @@ export const GauthFusionView = memo(function GauthFusionView({
 
     if (!isFollowUp) {
       setSolvedPrompt(userContent);
-      setSolvedImagePreview(attToSend?.previewUrl || null);
+      setSolvedImagePreviews(
+        attsToSend.filter((a) => a.previewUrl).map((a) => a.previewUrl!)
+      );
       setSolution('');
       setFollowUpStream(null);
       setPrompt('');
@@ -359,51 +433,91 @@ export const GauthFusionView = memo(function GauthFusionView({
 
     let fullText = '';
     let errText: string | null = null;
+    let generatedImageUrl: string | undefined;
+    lastFlushRef.current = 0;
     streamBufRef.current = { text: '', isFollowUp };
 
     try {
-      const resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          modelId: 'gauth',
-          thinkingLevel: deepAnalysis ? 'high' : 'minimal',
-          style: 'detailed',
-          useWebSearch: deepAnalysis || webSearch,
-          autoFallback: true,
-          language: profile.language,
-          customInstructions: `Matière sélectionnée : ${subject}. Niveau scolaire : ${level}. Présente la résolution exactement comme Gauth : claire, visuelle, structurée étape par étape, avec la réponse finale bien mise en évidence.`,
-          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-          attachments: attToSend
-            ? [
-                {
-                  name: attToSend.name,
-                  mimeType: attToSend.mimeType,
-                  dataBase64: attToSend.dataBase64,
-                  extractedText: attToSend.extractedText,
-                },
-              ]
-            : [],
-        }),
-      });
-
-      if (!resp.ok) {
-        const e = await resp.json().catch(() => ({}));
-        throw new Error(e.error || `Erreur (${resp.status})`);
-      }
-
-      await consumeSSE(resp, (event, data) => {
-        if (event === 'delta' && data.text) {
-          fullText += data.text;
-          if (streamBufRef.current) {
-            streamBufRef.current.text = fullText;
-          }
-          scheduleStreamFlush();
-        } else if (event === 'error') {
-          throw new Error(data.error || 'Erreur pendant la résolution.');
+      if (wantsImage) {
+        const firstImg = attsToSend.find((a) => a.mimeType.startsWith('image/') && a.dataBase64);
+        const refImg =
+          referenceImageOverride ||
+          (firstImg && firstImg.dataBase64
+            ? { dataBase64: firstImg.dataBase64, mimeType: firstImg.mimeType }
+            : undefined);
+        const resp = await fetch('/api/omni/image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: cleanImagePrompt(userContent),
+            aspectRatio: '1:1',
+            referenceImage: refImg,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data.error || `Erreur (${resp.status})`);
         }
-      });
+        const rawDataUrl = typeof data.imageDataUrl === 'string' ? data.imageDataUrl.trim() : '';
+        if (!/^data:image\/(svg\+xml|png|jpeg|jpg|webp);(?:charset=utf-8;)?base64,/i.test(rawDataUrl)) {
+          throw new Error('L’illustration n’a pas pu être générée. Réessayez.');
+        }
+        generatedImageUrl = rawDataUrl;
+        fullText = data.caption || 'Illustration TDBG OMNI';
+      } else {
+        const resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            modelId: 'gauth',
+            thinkingLevel: deepAnalysis ? 'high' : 'minimal',
+            style: 'detailed',
+            useWebSearch: deepAnalysis || webSearch,
+            autoFallback: true,
+            language: profile.language,
+            customInstructions: `Matière sélectionnée : ${subject}. Niveau scolaire : ${level}. Présente la résolution comme TDBG ASTRA.2.0 : claire, visuelle, structurée étape par étape, avec la réponse finale bien mise en évidence.`,
+            messages: nextHistory
+              .filter((m) => !m.isError && m.content.trim().length > 0)
+              .map((m) => {
+                const attNote =
+                  m.role === 'user' && m.attachments && m.attachments.length > 0
+                    ? `\n[Pièces jointes : ${m.attachments.map((a) => a.name).join(', ')}]`
+                    : '';
+                return { role: m.role, content: `${m.content}${attNote}` };
+              }),
+            attachments: attsToSend.map((f) => ({
+              name: f.name,
+              mimeType: f.mimeType,
+              dataBase64: f.dataBase64,
+              extractedText: f.extractedText,
+            })),
+          }),
+        });
+
+        if (!resp.ok) {
+          if (resp.status === 413) {
+            throw new Error(
+              'Les fichiers joints sont trop volumineux au total. Envoyez-les en deux fois.'
+            );
+          }
+          const e = await resp.json().catch(() => ({}));
+          throw new Error(e.error || `Erreur (${resp.status})`);
+        }
+
+        await consumeSSE(resp, (event, data) => {
+          if (event === 'delta' && data.text) {
+            fullText += data.text;
+            if (streamBufRef.current) {
+              streamBufRef.current.text = fullText;
+            }
+            scheduleStreamFlush();
+          } else if (event === 'error') {
+            throw new Error(data.error || 'Erreur pendant la résolution.');
+          }
+        });
+      }
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
         errText = err instanceof Error ? err.message : 'Erreur de connexion.';
@@ -418,6 +532,7 @@ export const GauthFusionView = memo(function GauthFusionView({
         content: errText || fullText || 'Résolution interrompue.',
         createdAt: Date.now(),
         resolvedModelName: 'TDBG ASTRA.2.0',
+        imageDataUrl: generatedImageUrl,
         isError: Boolean(errText),
       };
       const finalList = [...nextHistory, astMsg];
@@ -427,7 +542,7 @@ export const GauthFusionView = memo(function GauthFusionView({
         setSolution(astMsg.content);
       }
       if (!errText) {
-        setAttachment(null);
+        setAttachments([]);
       }
       setSolving(false);
       abortRef.current = null;
@@ -453,11 +568,62 @@ export const GauthFusionView = memo(function GauthFusionView({
     setSolution('');
     setFollowUpStream(null);
     setSolvedPrompt('');
-    setSolvedImagePreview(null);
+    setSolvedImagePreviews([]);
     setMessages([]);
     setConvId(null);
-    setAttachment(null);
+    setAttachments([]);
     setSolveError(null);
+  };
+
+  const fetchJsonWithRetry = async (
+    url: string,
+    body: Record<string, unknown>,
+    signal: AbortSignal,
+    fallbackMsg: string
+  ): Promise<any> => {
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify(body),
+        });
+        const raw = await resp.text().catch(() => '');
+        let data: any = null;
+        if (raw) {
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            data = null;
+          }
+        }
+        if (!resp.ok) {
+          const errMsg =
+            (data && typeof data.error === 'string' && data.error.trim()) ||
+            (resp.status >= 502 && resp.status <= 504
+              ? 'Le serveur met trop de temps à répondre. Réessayez dans un instant.'
+              : fallbackMsg);
+          if (resp.status >= 400 && resp.status < 500 && resp.status !== 429) {
+            throw new Error(errMsg);
+          }
+          lastErr = new Error(errMsg);
+        } else if (data && typeof data === 'object') {
+          return data;
+        } else {
+          lastErr = new Error('Réponse invalide reçue. Réessayez.');
+        }
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        lastErr = err instanceof Error ? err : new Error(fallbackMsg);
+      }
+      if (attempt === 0 && !signal.aborted) {
+        await new Promise((r) => window.setTimeout(r, 350));
+      }
+    }
+    throw lastErr || new Error(fallbackMsg);
   };
 
   const generateQuiz = async () => {
@@ -472,18 +638,19 @@ export const GauthFusionView = memo(function GauthFusionView({
     setQuizAnswers({});
     setQuizShowResult(false);
     try {
-      const resp = await fetch('/api/student/quiz', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ subject, topic: quizTopic.trim(), level, count: 5 }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Impossible de générer le quiz.');
+      const data = await fetchJsonWithRetry(
+        '/api/student/quiz',
+        { subject, topic: quizTopic.trim(), level, count: 5 },
+        controller.signal,
+        'Impossible de générer le quiz. Réessayez dans un instant.'
+      );
+      if (!Array.isArray(data?.questions) || data.questions.length === 0) {
+        throw new Error('Le quiz généré est incomplet. Réessayez.');
+      }
       setQuizData(data);
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
-        setQuizError(err instanceof Error ? err.message : 'Erreur quiz.');
+        setQuizError(err instanceof Error ? err.message : 'Erreur lors de la génération du quiz.');
       }
     } finally {
       if (quizAbortRef.current === controller) {
@@ -504,18 +671,21 @@ export const GauthFusionView = memo(function GauthFusionView({
     setCardIndex(0);
     setCardFlipped(false);
     try {
-      const resp = await fetch('/api/student/flashcards', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({ subject, topic: cardsTopic.trim(), level, count: 6 }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || 'Impossible de générer les fiches.');
+      const data = await fetchJsonWithRetry(
+        '/api/student/flashcards',
+        { subject, topic: cardsTopic.trim(), level, count: 6 },
+        controller.signal,
+        'Impossible de générer les fiches. Réessayez dans un instant.'
+      );
+      if (!Array.isArray(data?.cards) || data.cards.length === 0) {
+        throw new Error('Les fiches générées sont incomplètes. Réessayez.');
+      }
       setCardsData(data);
     } catch (err) {
       if ((err as Error)?.name !== 'AbortError') {
-        setCardsError(err instanceof Error ? err.message : 'Erreur fiches.');
+        setCardsError(
+          err instanceof Error ? err.message : 'Erreur lors de la génération des fiches.'
+        );
       }
     } finally {
       if (cardsAbortRef.current === controller) {
@@ -539,7 +709,7 @@ export const GauthFusionView = memo(function GauthFusionView({
   return (
     <div className="flex flex-1 flex-col overflow-y-auto px-4 pb-8 pt-2">
       <div className="mx-auto w-full max-w-[820px]">
-        {/* Gauth-style Header + Tab Switcher */}
+        {/* ASTRA.2.0 Header + Tab Switcher */}
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h1 className="text-[22px] font-semibold tracking-tight text-[#0D0D0D] dark:text-[#ECECEC]">
@@ -613,7 +783,7 @@ export const GauthFusionView = memo(function GauthFusionView({
           </div>
         </div>
 
-        {/* TAB 1: GAUTH PHOTO & TEXT SOLVER */}
+        {/* TAB 1: ASTRA.2.0 PHOTO & TEXT SOLVER */}
         {tab === 'solve' && (
           <div className="space-y-5">
             <input
@@ -627,6 +797,7 @@ export const GauthFusionView = memo(function GauthFusionView({
             <input
               ref={photoInputRef}
               type="file"
+              multiple
               accept="image/*"
               onChange={(e) => handleImageFiles(e.target.files)}
               className="hidden"
@@ -634,6 +805,7 @@ export const GauthFusionView = memo(function GauthFusionView({
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept=".pdf,.docx,.xlsx,.csv,.pptx,.txt,.md,.json,.js,.ts,.py,.html,.css,image/*"
               onChange={(e) => handleImageFiles(e.target.files)}
               className="hidden"
@@ -641,12 +813,17 @@ export const GauthFusionView = memo(function GauthFusionView({
             <input
               ref={pdfInputRef}
               type="file"
+              multiple
               accept=".pdf,application/pdf"
               onChange={(e) => handleImageFiles(e.target.files)}
               className="hidden"
             />
             {!hasResult ? (
               <>
+                <div className="mb-2 flex justify-center">
+                  <TdbgCompanion active={solving} size="md" labelText="TDBG alpha · ASTRA.2.0" />
+                </div>
+
                 {/* Photo / Camera / Drag & Drop Zone */}
                 <div
                   onDragOver={(e) => {
@@ -666,32 +843,69 @@ export const GauthFusionView = memo(function GauthFusionView({
                   }`}
                 >
 
-                  {attachment ? (
-                    <div className="mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-black/10 bg-white p-3 text-left dark:border-white/10 dark:bg-[#303030]">
-                      {attachment.previewUrl ? (
-                        <img
-                          src={attachment.previewUrl}
-                          alt={attachment.name}
-                          className="h-16 w-16 rounded-xl object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
-                          <BookOpen className="h-5 w-5" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-[#0D0D0D] dark:text-white">
-                          {attachment.name}
-                        </p>
-                        <p className="text-xs text-[#8E8E8E]">Prêt pour la résolution étape par étape</p>
+                  {attachments.length > 0 ? (
+                    <div className="space-y-3 text-left">
+                      <div className="flex flex-wrap justify-center gap-2.5">
+                        {attachments.map((att) =>
+                          att.previewUrl ? (
+                            <div
+                              key={att.id}
+                              className="relative h-20 w-20 overflow-hidden rounded-2xl border border-black/10 bg-white shadow-sm dark:border-white/15 dark:bg-[#303030]"
+                            >
+                              <img
+                                src={att.previewUrl}
+                                alt={att.name}
+                                className="h-full w-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                                aria-label={`Retirer ${att.name}`}
+                                className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ) : (
+                            <div
+                              key={att.id}
+                              className="flex max-w-[240px] items-center gap-2.5 rounded-2xl border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#303030]"
+                            >
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                                <BookOpen className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-medium text-[#0D0D0D] dark:text-white">
+                                  {att.name}
+                                </p>
+                                {att.summary && (
+                                  <p className="truncate text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                                aria-label={`Retirer ${att.name}`}
+                                className="rounded-lg p-1 text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setAttachment(null)}
-                        className="rounded-lg p-1.5 text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <span className="text-xs text-[#8E8E8E]">
+                          {attachments.length} élément(s) prêt(s) pour une résolution complète
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => photoInputRef.current?.click()}
+                          className="rounded-full border border-black/10 bg-white px-3 py-1 text-xs font-medium text-[#0D0D0D] hover:bg-black/5 dark:border-white/15 dark:bg-[#303030] dark:text-white"
+                        >
+                          + Ajouter
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <>
@@ -744,41 +958,8 @@ export const GauthFusionView = memo(function GauthFusionView({
                     }}
                     rows={3}
                     placeholder={`Écrivez votre énoncé de ${subject} (${level})…`}
-                    className="w-full resize-none bg-transparent px-2 py-1 text-[15.5px] text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
+                    className="w-full resize-none bg-transparent px-2 py-1 text-[16px] leading-[1.5] text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
                   />
-                  {prompt.trim().length > 0 && (
-                    <div className="mt-1 flex items-center justify-end gap-0.5 px-1 text-[11.5px] text-[#8E8E8E]">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyPrompt('astra_draft', prompt)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-                      >
-                        {copiedKey === 'astra_draft' ? <Check className="h-3 w-3 text-[#10A37F]" /> : <Copy className="h-3 w-3" />}
-                        <span>{copiedKey === 'astra_draft' ? 'Copié' : 'Copier'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const el = promptRef.current;
-                          if (!el) return;
-                          el.focus();
-                          el.select();
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-                      >
-                        <TextSelect className="h-3 w-3" />
-                        <span>Sélectionner</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSharePrompt('astra_draft', prompt)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
-                      >
-                        {sharedKey === 'astra_draft' ? <Check className="h-3 w-3 text-[#10A37F]" /> : <Share2 className="h-3 w-3" />}
-                        <span>{sharedKey === 'astra_draft' ? 'Partagé' : 'Partager'}</span>
-                      </button>
-                    </div>
-                  )}
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <ComposerPlusMenu
@@ -820,7 +1001,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                     <button
                       type="button"
                       onClick={() => runSolve()}
-                      disabled={solving || uploading || (!prompt.trim() && !attachment)}
+                      disabled={solving || uploading || (!prompt.trim() && attachments.length === 0)}
                       className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#10A37F] px-5 py-2 text-[13.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <Sparkles className="h-4 w-4" />
@@ -846,17 +1027,22 @@ export const GauthFusionView = memo(function GauthFusionView({
                 </div>
               </>
             ) : (
-              /* Structured Gauth Solution Card + Follow-up Thread */
+              /* Structured ASTRA.2.0 Solution Card + Follow-up Thread */
               <div className="space-y-4">
                 <div className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#171717]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-start gap-3">
-                      {solvedImagePreview && (
-                        <img
-                          src={solvedImagePreview}
-                          alt="Exercice"
-                          className="h-16 w-16 shrink-0 rounded-xl object-cover"
-                        />
+                      {solvedImagePreviews.length > 0 && (
+                        <div className={`flex shrink-0 flex-wrap gap-1.5 ${solvedImagePreviews.length > 4 ? 'max-w-[168px]' : 'max-w-[140px]'}`}>
+                          {solvedImagePreviews.map((src, i) => (
+                            <img
+                              key={i}
+                              src={src}
+                              alt={`Exercice ${i + 1}`}
+                              className={`${solvedImagePreviews.length > 4 ? 'h-12 w-12' : 'h-14 w-14'} rounded-xl object-cover border border-black/10 dark:border-white/10`}
+                            />
+                          ))}
+                        </div>
                       )}
                       <div className="min-w-0 flex-1">
                         <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#10A37F]">
@@ -896,9 +1082,9 @@ export const GauthFusionView = memo(function GauthFusionView({
                         ) : (
                           <p
                             ref={mainPromptElRef}
-                            className="select-text mt-1 break-words text-[15px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]"
+                            className="select-text mt-1 whitespace-pre-wrap break-words text-[15px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]"
                           >
-                            {solvedPrompt}
+                            <MathText text={solvedPrompt} />
                           </p>
                         )}
                       </div>
@@ -954,23 +1140,70 @@ export const GauthFusionView = memo(function GauthFusionView({
                 </div>
 
                 {/* Primary Step-by-Step Solution */}
-                <div className="rounded-3xl border border-black/10 bg-white p-5 dark:border-white/10 dark:bg-[#2A2A2A]">
+                <div className="min-w-0 overflow-hidden rounded-3xl border border-black/10 bg-white p-5 dark:border-white/10 dark:bg-[#2A2A2A]">
                   {solution ? (
-                    <div className="text-[#0D0D0D] dark:text-[#ECECEC]">
-                      <MarkdownRenderer content={solution} />
+                    <div className="min-w-0 text-[#0D0D0D] dark:text-[#ECECEC]">
+                      {messages[1]?.imageDataUrl && (
+                        <GeneratedImageCard
+                          imageDataUrl={messages[1].imageDataUrl}
+                          alt={solvedPrompt || 'Image générée par TDBG ASTRA.2.0'}
+                          fileBaseName={`tdbg-astra-${messages[1].id}`}
+                          label="TDBG ASTRA.2.0 · HD PNG"
+                          onRegenerate={() => void runSolve(solvedPrompt, false, undefined, undefined, true)}
+                          onEditSubmit={async (editPrompt, currentUrl) => {
+                            try {
+                              const ref = await imageUrlToPngBase64(currentUrl);
+                              void runSolve(editPrompt, true, messages, ref, true);
+                            } catch {
+                              void runSolve(editPrompt, true, messages, undefined, true);
+                            }
+                          }}
+                          disabled={solving}
+                        />
+                      )}
+                      {(!messages[1]?.imageDataUrl ||
+                        messages[1]?.isError ||
+                        (solution.trim().length > 0 &&
+                          !/^(?:TDBG OMNI|Image générée|Illustration)/i.test(solution.trim()))) && (
+                        <MarkdownRenderer content={solution} />
+                      )}
                       {solving && <span className="gpt-cursor" aria-hidden="true" />}
                       {!solving && messages[1]?.createdAt && (
-                        <div className="mt-3 border-t border-black/8 pt-2 text-[11.5px] tabular-nums text-[#8E8E8E] dark:border-white/10">
+                        <div className="mt-3 flex items-center justify-between gap-2 border-t border-black/8 pt-2 text-[11.5px] tabular-nums text-[#8E8E8E] dark:border-white/10">
                           <time dateTime={new Date(messages[1].createdAt).toISOString()}>
                             {formatResponseDateTime(messages[1].createdAt, profile.language)}
                           </time>
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleSpeakAnswer('astra_main_ans', solution)}
+                              title={speakingKey === 'astra_main_ans' ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
+                              aria-label={speakingKey === 'astra_main_ans' ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
+                              className={`rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white ${
+                                speakingKey === 'astra_main_ans' ? 'text-[#10A37F]' : ''
+                              }`}
+                            >
+                              {speakingKey === 'astra_main_ans' ? (
+                                <VolumeX className="h-3.5 w-3.5" />
+                              ) : (
+                                <Volume2 className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPrompt('astra_main_ans', solution)}
+                              title="Copier"
+                              className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                            >
+                              {copiedKey === 'astra_main_ans' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                            </button>
+                          </div>
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="flex items-center gap-2.5 py-4 text-sm text-[#8E8E8E]">
-                      <Loader2 className="h-4 w-4 animate-spin text-[#10A37F]" />
-                      Analyse et résolution étape par étape…
+                    <div className="py-2">
+                      <TdbgImageSkeleton label="TDBG alpha prépare votre réponse illustrée…" />
                     </div>
                   )}
                 </div>
@@ -1018,13 +1251,35 @@ export const GauthFusionView = memo(function GauthFusionView({
                           ) : (
                             <>
                               <div className="rounded-2xl bg-[#F4F4F4] p-4 text-[14.5px] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
+                                {m.attachments && m.attachments.length > 0 && (
+                                  <div className="mb-2.5 flex flex-wrap gap-2">
+                                    {m.attachments.map((att) =>
+                                      att.previewUrl ? (
+                                        <img
+                                          key={att.id}
+                                          src={att.previewUrl}
+                                          alt={att.name}
+                                          className="h-16 w-16 rounded-xl border border-black/10 object-cover dark:border-white/10"
+                                        />
+                                      ) : (
+                                        <span
+                                          key={att.id}
+                                          className="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] dark:border-white/10 dark:bg-[#222] dark:text-[#DDD]"
+                                        >
+                                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#10A37F]" />
+                                          <span className="truncate">{att.name}</span>
+                                        </span>
+                                      )
+                                    )}
+                                  </div>
+                                )}
                                 <p
                                   ref={(el) => {
                                     followUpTextRefs.current[m.id] = el;
                                   }}
                                   className="select-text whitespace-pre-wrap break-words"
                                 >
-                                  {m.content}
+                                  <MathText text={m.content} />
                                 </p>
                               </div>
                               <div className="mt-1 flex flex-wrap items-center justify-end gap-0.5 text-[11.5px] text-[#8E8E8E] opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
@@ -1074,14 +1329,55 @@ export const GauthFusionView = memo(function GauthFusionView({
                       ) : (
                         <div
                           key={m.id}
-                          className="rounded-2xl border border-black/10 bg-white p-4 text-[14.5px] text-[#0D0D0D] dark:border-white/10 dark:bg-[#2A2A2A] dark:text-[#ECECEC]"
+                          className="min-w-0 overflow-hidden rounded-2xl border border-black/10 bg-white p-4 text-[14.5px] text-[#0D0D0D] dark:border-white/10 dark:bg-[#2A2A2A] dark:text-[#ECECEC]"
                         >
-                          <MarkdownRenderer content={m.content} />
+                          {m.imageDataUrl && (
+                            <GeneratedImageCard
+                              imageDataUrl={m.imageDataUrl}
+                              alt={m.content || 'Image générée par TDBG ASTRA.2.0'}
+                              fileBaseName={`tdbg-astra-${m.id}`}
+                              label="TDBG ASTRA.2.0 · HD PNG"
+                              onRegenerate={() => {
+                                const prevPrompt = messages[fullIdx - 1]?.content || m.content;
+                                void runSolve(prevPrompt, true, messages.slice(0, fullIdx - 1), undefined, true);
+                              }}
+                              onEditSubmit={async (editPrompt, currentUrl) => {
+                                try {
+                                  const ref = await imageUrlToPngBase64(currentUrl);
+                                  void runSolve(editPrompt, true, messages, ref, true);
+                                } catch {
+                                  void runSolve(editPrompt, true, messages, undefined, true);
+                                }
+                              }}
+                              disabled={solving}
+                            />
+                          )}
+                          {(!m.imageDataUrl ||
+                            m.isError ||
+                            (m.content.trim().length > 0 &&
+                              !/^(?:TDBG OMNI|Image générée|Illustration)/i.test(m.content.trim()))) && (
+                            <MarkdownRenderer content={m.content} />
+                          )}
                           <div className="mt-2 flex items-center justify-between gap-2 text-[11.5px] tabular-nums text-[#8E8E8E]">
                             <time dateTime={new Date(m.createdAt).toISOString()}>
                               {formatResponseDateTime(m.createdAt, profile.language)}
                             </time>
                             <div className="flex items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleSpeakAnswer(m.id, m.content)}
+                                title={speakingKey === m.id ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
+                                aria-label={speakingKey === m.id ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
+                                className={`rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white ${
+                                  speakingKey === m.id ? 'text-[#10A37F]' : ''
+                                }`}
+                              >
+                                {speakingKey === m.id ? (
+                                  <VolumeX className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Volume2 className="h-3.5 w-3.5" />
+                                )}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleCopyPrompt(m.id, m.content)}
@@ -1125,20 +1421,23 @@ export const GauthFusionView = memo(function GauthFusionView({
 
                 {/* Ask Follow-up Question with identical + menu */}
                 <div className="space-y-2">
-                  {(attachment || deepAnalysis || webSearch) && (
+                  {(attachments.length > 0 || deepAnalysis || webSearch) && (
                     <div className="flex flex-wrap items-center gap-1.5 px-1">
-                      {attachment && (
-                        <div className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-[#F4F4F4] px-3 py-1 text-xs dark:border-white/10 dark:bg-[#303030]">
-                          <span className="max-w-[160px] truncate">{attachment.name}</span>
+                      {attachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-[#F4F4F4] px-3 py-1 text-xs dark:border-white/10 dark:bg-[#303030]"
+                        >
+                          <span className="max-w-[160px] truncate">{att.name}</span>
                           <button
                             type="button"
-                            onClick={() => setAttachment(null)}
+                            onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
                             className="text-[#8E8E8E] hover:text-[#0D0D0D] dark:hover:text-white"
                           >
                             <X className="h-3 w-3" />
                           </button>
                         </div>
-                      )}
+                      ))}
                       {deepAnalysis && (
                         <button
                           type="button"
@@ -1182,8 +1481,8 @@ export const GauthFusionView = memo(function GauthFusionView({
                       value={followUp}
                       onChange={(e) => setFollowUp(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && (followUp.trim() || attachment) && !solving) {
-                          runSolve(followUp || 'Analyse cette pièce jointe.', true);
+                        if (e.key === 'Enter' && (followUp.trim() || attachments.length > 0) && !solving) {
+                          runSolve(followUp || 'Analyse intégralement ces pièces jointes.', true);
                         }
                       }}
                       placeholder="Poser une question sur une étape…"
@@ -1191,8 +1490,8 @@ export const GauthFusionView = memo(function GauthFusionView({
                     />
                     <button
                       type="button"
-                      disabled={solving || uploading || (!followUp.trim() && !attachment)}
-                      onClick={() => runSolve(followUp || 'Analyse cette pièce jointe.', true)}
+                      disabled={solving || uploading || (!followUp.trim() && attachments.length === 0)}
+                      onClick={() => runSolve(followUp || 'Analyse intégralement ces pièces jointes.', true)}
                       className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10A37F] text-white disabled:opacity-40"
                       aria-label="Envoyer la question"
                     >
@@ -1238,7 +1537,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                   </span>
                 </div>
                 <p className="mb-4 text-[16px] font-semibold text-[#0D0D0D] dark:text-[#ECECEC]">
-                  {currentQuestion.question}
+                  <MathText text={currentQuestion.question} />
                 </p>
                 <div className="space-y-2">
                   {currentQuestion.options.map((opt, idx) => {
@@ -1264,7 +1563,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                             : 'border-black/8 opacity-60 dark:border-white/8'
                         }`}
                       >
-                        <span>{opt}</span>
+                        <span><MathText text={opt} /></span>
                         {isAnswered && isCorrect && <CheckCircle2 className="h-4 w-4 text-[#10A37F]" />}
                         {isAnswered && isPicked && !isCorrect && <XCircle className="h-4 w-4 text-red-500" />}
                       </button>
@@ -1276,11 +1575,11 @@ export const GauthFusionView = memo(function GauthFusionView({
                   <div className="mt-4 rounded-2xl bg-white p-4 text-[13.5px] dark:bg-[#2A2A2A]">
                     <p className="font-medium text-[#10A37F]">Explication</p>
                     <p className="mt-1 text-[#3D3D3D] dark:text-[#D4D4D4]">
-                      {currentQuestion.explanation}
+                      <MathText text={currentQuestion.explanation} />
                     </p>
                     {currentQuestion.formulaHint && (
-                      <p className="mt-2 font-mono text-xs text-[#8E8E8E]">
-                        Astuce : {currentQuestion.formulaHint}
+                      <p className="mt-2 text-xs text-[#8E8E8E]">
+                        Astuce : <FormulaText formula={currentQuestion.formulaHint} />
                       </p>
                     )}
                     <button
@@ -1361,13 +1660,17 @@ export const GauthFusionView = memo(function GauthFusionView({
                     {cardFlipped ? 'Réponse' : 'Question'} · {cardIndex + 1}/{cardsData.cards.length}
                   </p>
                   <p className="max-w-lg text-[18px] font-medium leading-relaxed text-[#0D0D0D] dark:text-[#ECECEC]">
-                    {cardFlipped
-                      ? cardsData.cards[cardIndex].back
-                      : cardsData.cards[cardIndex].front}
+                    <MathText
+                      text={
+                        cardFlipped
+                          ? cardsData.cards[cardIndex].back
+                          : cardsData.cards[cardIndex].front
+                      }
+                    />
                   </p>
                   {cardFlipped && cardsData.cards[cardIndex].keyFormula && (
-                    <p className="mt-3 rounded-xl bg-black/5 px-3 py-1.5 font-mono text-xs text-[#10A37F] dark:bg-white/8">
-                      {cardsData.cards[cardIndex].keyFormula}
+                    <p className="mt-3 rounded-xl bg-black/5 px-3 py-1.5 text-sm text-[#10A37F] dark:bg-white/8">
+                      <FormulaText formula={cardsData.cards[cardIndex].keyFormula} />
                     </p>
                   )}
                   <p className="mt-4 text-xs text-[#8E8E8E]">Cliquez pour retourner la fiche</p>

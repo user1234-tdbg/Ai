@@ -1,8 +1,7 @@
 import type { SubscriptionPlanId } from '../types/tdbg.ts';
-import tdbgAiLogo from '../assets/images/tdbg_ai_blue_logo_1798101648133.jpg';
 
 export const ASSETS = {
-  emblem: tdbgAiLogo,
+  emblem: '/assets/aistudio/1798196970396_e849cdbd.jpg',
   welcomeBanner: '/src/assets/images/welcome_workspace_banner_1798021511083.jpg',
   studentCard: '/src/assets/images/student_study_card_1798021509531.jpg',
   documentCard: '/src/assets/images/document_lab_card_1798021509757.jpg',
@@ -31,7 +30,7 @@ export const PLANS: PlanDefinition[] = [
     maxFileSize: '5 Mo',
     features: [
       'Chat intelligent en streaming',
-      'Accès Gemini Helium connecté',
+      'Accès TDBG AI intelligent connecté',
       'Espace Étudiant (explications & quiz)',
       'Analyse PDF, images et texte',
     ],
@@ -63,7 +62,7 @@ export const PLANS: PlanDefinition[] = [
     features: [
       'Raisonnement approfondi prioritaire',
       'Mode Développeur & analyse avancée',
-      'Connecteurs OpenAI & Anthropic (si clés serveur)',
+      'Connecteurs multi-moteurs avancés',
       'Historique et bibliothèque étendus',
     ],
   },

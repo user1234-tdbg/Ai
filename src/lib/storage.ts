@@ -76,18 +76,42 @@ export function loadConversations(): Conversation[] {
 }
 
 export function saveConversations(conversations: Conversation[]): void {
-  try {
-    // Keep conversations lean (no base64 images stored in localStorage)
-    const lean = conversations.slice(0, 60).map((c) => ({
+  const buildLean = (keepPreviews: boolean, maxExtracted: number) =>
+    conversations.slice(0, 60).map((c) => ({
       ...c,
       messages: c.messages.map((m) => ({
         ...m,
         isStreaming: false,
+        attachments: m.attachments?.map((rawAtt) => {
+          const { dataBase64: _b64, ...att } = rawAtt as Omit<
+            typeof rawAtt,
+            'dataBase64'
+          > & { dataBase64?: string };
+          return {
+            ...att,
+            previewUrl:
+              keepPreviews && att.previewUrl && att.previewUrl.length <= 80_000
+                ? att.previewUrl
+                : undefined,
+            extractedText:
+              att.extractedText && att.extractedText.length > maxExtracted
+                ? att.extractedText.slice(0, maxExtracted)
+                : att.extractedText,
+          };
+        }),
       })),
     }));
-    localStorage.setItem(KEYS.conversations, JSON.stringify(lean));
+
+  try {
+    // Keep conversations lean (strip raw base64 payloads so localStorage never fills up after photos/PDFs)
+    localStorage.setItem(KEYS.conversations, JSON.stringify(buildLean(true, 8_000)));
   } catch {
-    // Ignore quota errors
+    try {
+      // Fallback: strip preview thumbnails so conversation text history always persists
+      localStorage.setItem(KEYS.conversations, JSON.stringify(buildLean(false, 2_000)));
+    } catch {
+      // Ignore unrecoverable quota errors
+    }
   }
 }
 

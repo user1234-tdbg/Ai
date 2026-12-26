@@ -7,6 +7,7 @@ import {
   getDocFromServer,
   getDocs,
   getFirestore,
+  increment,
   limit,
   onSnapshot,
   query,
@@ -148,7 +149,37 @@ function buildMessageDocPayload(uid: string, msg: ChatMessage): Record<string, u
   if (safeSources.length > 0) {
     payload.sources = safeSources;
   }
+  if (typeof msg.imageDataUrl === 'string') {
+    const normalizedImg = msg.imageDataUrl.replace(
+      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);charset=utf-8;base64,/i,
+      'data:image/$1;base64,'
+    );
+    if (
+      normalizedImg.length <= 350000 &&
+      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(normalizedImg)
+    ) {
+      payload.imageDataUrl = normalizedImg;
+    }
+  }
   return payload;
+}
+
+function getClientContext(): {
+  locale: string;
+  timezone: string;
+  deviceType: 'mobile' | 'tablet' | 'desktop';
+} {
+  const locale = (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'fr-FR').slice(0, 32);
+  let timezone = 'UTC';
+  try {
+    timezone = (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC').slice(0, 80);
+  } catch {
+    timezone = 'UTC';
+  }
+  const w = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const deviceType: 'mobile' | 'tablet' | 'desktop' =
+    w < 768 ? 'mobile' : w < 1024 ? 'tablet' : 'desktop';
+  return { locale, timezone, deviceType };
 }
 
 export async function ensureUserProfile(account: GoogleAccountInfo): Promise<void> {
@@ -162,6 +193,7 @@ export async function ensureUserProfile(account: GoogleAccountInfo): Promise<voi
     typeof account.photoURL === 'string' && account.photoURL.trim().length > 0
       ? account.photoURL.trim().slice(0, 1000)
       : undefined;
+  const { locale, timezone, deviceType } = getClientContext();
 
   try {
     const snap = await getDoc(ref);
@@ -170,29 +202,180 @@ export async function ensureUserProfile(account: GoogleAccountInfo): Promise<voi
         uid,
         displayName,
         email,
+        locale,
+        timezone,
+        deviceType,
+        totalMessages: 0,
+        totalImages: 0,
+        lastActiveAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       if (photoURL) payload.photoURL = photoURL;
       await setDoc(ref, payload);
     } else {
-      const data = snap.data();
-      const unchanged =
-        data.displayName === displayName &&
-        data.email === email &&
-        (data.photoURL || undefined) === photoURL;
-      if (!unchanged) {
-        const patch: Record<string, unknown> = {
-          displayName,
-          email,
-          updatedAt: serverTimestamp(),
-        };
-        if (photoURL) patch.photoURL = photoURL;
-        await updateDoc(ref, patch);
-      }
+      const patch: Record<string, unknown> = {
+        displayName,
+        email,
+        locale,
+        timezone,
+        deviceType,
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (photoURL) patch.photoURL = photoURL;
+      await updateDoc(ref, patch);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export type AnalyticsEventType =
+  | 'chat_message'
+  | 'image_generated'
+  | 'web_search'
+  | 'share_link_created'
+  | 'voice_session'
+  | 'app_open';
+
+export async function logAnalyticsEvent(
+  uid: string | null | undefined,
+  eventType: AnalyticsEventType,
+  mode?: string
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  try {
+    const { locale, timezone, deviceType } = getClientContext();
+    const eventId = `ev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const payload: Record<string, unknown> = {
+      id: eventId,
+      ownerId: uid,
+      eventType,
+      locale,
+      timezone,
+      deviceType,
+      createdAt: serverTimestamp(),
+    };
+    if (mode) payload.mode = String(mode).slice(0, 40);
+    await setDoc(doc(db, 'users', uid, 'analytics', eventId), payload);
+
+    // Keep aggregate counters fresh on the user's profile doc
+    const counters: Record<string, unknown> = {
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (eventType === 'chat_message') counters.totalMessages = increment(1);
+    if (eventType === 'image_generated') counters.totalImages = increment(1);
+    await updateDoc(doc(db, 'users', uid), counters);
+  } catch {
+    // Non-fatal: analytics must never interrupt the user experience
+  }
+}
+
+export async function createSharedChatLink(
+  uid: string,
+  conv: Conversation
+): Promise<{ shareId: string; url: string }> {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  const rand = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const shareId = `s_${rand}`;
+  const path = `sharedChats/${shareId}`;
+  const title = (conv.title || 'Conversation TDBG AI').trim().slice(0, 120) || 'Conversation TDBG AI';
+  const mode: ModelEngineId = VALID_MODES.has(conv.mode) ? conv.mode : 'auto';
+
+  // Keep snapshot strictly under Firestore's 1 MiB document cap
+  let approxBytes = 0;
+  const packedMessages: Array<Record<string, unknown>> = [];
+  for (const m of conv.messages.slice(-60)) {
+    const safeContent = String(m.content || '').slice(0, 12000);
+    const entry: Record<string, unknown> = {
+      id: sanitizeId(m.id, 'm'),
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: safeContent,
+      createdAt: Math.floor(Number.isFinite(m.createdAt) ? m.createdAt : Date.now()),
+    };
+    if (typeof m.resolvedModelName === 'string' && m.resolvedModelName.trim()) {
+      entry.resolvedModelName = m.resolvedModelName.trim().slice(0, 100);
+    }
+    const safeImg =
+      typeof m.imageDataUrl === 'string' &&
+      m.imageDataUrl.length <= 220000 &&
+      /^data:image\/(svg\+xml|png|jpeg|jpg|webp|gif);(?:charset=utf-8;)?base64,/i.test(m.imageDataUrl)
+        ? m.imageDataUrl
+        : undefined;
+    if (safeImg && approxBytes + safeImg.length < 700000) {
+      entry.imageDataUrl = safeImg;
+      approxBytes += safeImg.length;
+    }
+    approxBytes += safeContent.length + 200;
+    if (approxBytes > 820000) break;
+    packedMessages.push(entry);
+  }
+
+  if (packedMessages.length === 0) {
+    throw new Error('Aucun message à partager.');
+  }
+
+  try {
+    await setDoc(doc(db, 'sharedChats', shareId), {
+      id: shareId,
+      ownerId: uid,
+      title,
+      mode,
+      isFusion: Boolean(conv.isFusion),
+      messages: packedMessages,
+      createdAt: serverTimestamp(),
+    });
+    void logAnalyticsEvent(uid, 'share_link_created', mode);
+    const origin =
+      typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://ais-pre-qngm24veu7dldhep5c3e6i-944423250438.europe-west2.run.app';
+    const shareUrlObj = new URL(origin);
+    shareUrlObj.searchParams.set('share', shareId);
+    return { shareId, url: shareUrlObj.toString() };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function loadSharedChat(shareId: string): Promise<Conversation | null> {
+  const safeId = sanitizeId(shareId, 's');
+  const path = `sharedChats/${safeId}`;
+  try {
+    const snap = await getDoc(doc(db, 'sharedChats', safeId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const mode: ModelEngineId = VALID_MODES.has(data.mode) ? data.mode : 'auto';
+    const rawMsgs = Array.isArray(data.messages) ? data.messages : [];
+    const messages: ChatMessage[] = rawMsgs.map((m: any, idx: number) => ({
+      id: String(m?.id || `sm_${idx}`),
+      role: m?.role === 'assistant' ? 'assistant' : 'user',
+      content: String(m?.content || ''),
+      createdAt: toMillis(m?.createdAt),
+      resolvedModelName:
+        typeof m?.resolvedModelName === 'string' ? m.resolvedModelName : undefined,
+      imageDataUrl:
+        typeof m?.imageDataUrl === 'string' &&
+        /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(m.imageDataUrl)
+          ? m.imageDataUrl
+          : undefined,
+    }));
+    return {
+      id: String(data.id || safeId),
+      title: String(data.title || 'Conversation partagée'),
+      createdAt: toMillis(data.createdAt),
+      updatedAt: toMillis(data.createdAt),
+      mode,
+      isFusion: Boolean(data.isFusion),
+      messages,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
   }
 }
 
@@ -221,10 +404,14 @@ export function subscribeUserConversations(
           updatedAt: toMillis(data.updatedAt),
           mode,
           isFusion: Boolean(data.isFusion),
+          pinned: Boolean(data.pinned),
           messages: [],
         };
       });
-      items.sort((a, b) => b.updatedAt - a.updatedAt);
+      items.sort((a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        return b.updatedAt - a.updatedAt;
+      });
       onConversations(items);
     },
     (error) => {
@@ -258,6 +445,11 @@ export async function loadConversationMessages(
           typeof data.resolvedModelName === 'string' ? data.resolvedModelName : undefined,
         isError: typeof data.isError === 'boolean' ? data.isError : undefined,
         sources: Array.isArray(data.sources) ? data.sources : undefined,
+        imageDataUrl:
+          typeof data.imageDataUrl === 'string' &&
+          /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(data.imageDataUrl)
+            ? data.imageDataUrl
+            : undefined,
       };
     });
     msgs.sort((a, b) => a.createdAt - b.createdAt);
@@ -292,6 +484,7 @@ export async function saveConversationToCloud(
         title,
         mode,
         isFusion: Boolean(conv.isFusion),
+        pinned: Boolean(conv.pinned),
         messageCount: boundedMessages.length,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -301,6 +494,7 @@ export async function saveConversationToCloud(
         title,
         mode,
         isFusion: Boolean(conv.isFusion),
+        pinned: Boolean(conv.pinned),
         messageCount: boundedMessages.length,
         updatedAt: serverTimestamp(),
       });
@@ -341,6 +535,23 @@ export async function renameConversationInCloud(
   try {
     await updateDoc(doc(db, 'users', uid, 'conversations', convId), {
       title: cleanTitle,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, convPath);
+  }
+}
+
+export async function togglePinConversationInCloud(
+  uid: string,
+  conversationId: string,
+  pinned: boolean
+): Promise<void> {
+  const convId = sanitizeId(conversationId, 'c');
+  const convPath = `users/${uid}/conversations/${convId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'conversations', convId), {
+      pinned: Boolean(pinned),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

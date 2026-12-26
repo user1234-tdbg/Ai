@@ -1,6 +1,6 @@
 {
   "name": "TDBG AI",
-  "description": "Plateforme d'intelligence artificielle universelle : chat multimodèle, mode Fusion, espace étudiant Gauth, analyse de documents, recherche web et studio multimodal.",
-  "requestFramePermissions": [],
+  "description": "Plateforme d'intelligence artificielle universelle créée au Burkina Faso : chat multimodèle, TDBG ASTRA.2.0, TDBG OMNI, TDBG Code, analyse de documents et recherche web.",
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
