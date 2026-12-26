@@ -32,8 +32,6 @@ import {
 import {
   extractFileContent,
   UserFacingFileError,
-  extractFileContent,
-  UserFacingFileError,
 } from './server/extractors.ts';
 import type {
   ModelEngineId,
@@ -47,7 +45,6 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
-app.set('trust proxy', 1);
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '50mb' }));
@@ -1381,7 +1378,34 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start TDBG AI server:', err);
-  process.exit(1);
-});
+// Vercel invokes this Express app as a serverless function. Keep the
+// custom HTTP/WebSocket listener for local and long-running Node deployments.
+const isVercel = process.env.VERCEL === '1';
+
+if (isVercel) {
+  const distPath = path.resolve(process.cwd(), 'dist');
+  app.use(
+    express.static(distPath, {
+      setHeaders: (res, filePath) => {
+        if (/(?:index\\.html|sw\\.js|registerSW\\.js|manifest\\.webmanifest)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      },
+    })
+  );
+  app.get('*', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.sendFile(path.join(distPath, 'index.html'), (err) => {
+      if (err) next(err);
+    });
+  });
+}
+
+export default app;
+
+if (!isVercel) {
+  startServer().catch((err) => {
+    console.error('Failed to start TDBG AI server:', err);
+    process.exit(1);
+  });
+}
