@@ -1,3 +1,6 @@
+import { consumeSSE } from './sse.ts';
+import { speakFullText, stopSpeaking } from './ttsPlayer.ts';
+
 export type LiveVoiceStatus =
   | 'connecting'
   | 'listening'
@@ -119,6 +122,13 @@ export class LiveVoiceController {
   private retryCount = 0;
   private retryTimer: number | null = null;
   private hadReady = false;
+  private fallbackActive = false;
+  private recognition: any = null;
+  private fallbackBusy = false;
+  private fallbackAbort: AbortController | null = null;
+  private fallbackHistory: Array<{ role: 'user' | 'assistant'; content: string }> = [];
+  private fallbackRestartTimer: number | null = null;
+  private fallbackMicAnalyser: { ctx: AudioContext; source: MediaStreamAudioSourceNode; proc: ScriptProcessorNode } | null = null;
 
   public async connect(): Promise<void> {
     this.stopped = false;
@@ -126,6 +136,9 @@ export class LiveVoiceController {
     this.micReady = false;
     this.hadReady = false;
     this.retryCount = 0;
+    this.fallbackActive = false;
+    this.fallbackBusy = false;
+    this.fallbackHistory = [...this.opts.history.slice(-20)];
     this.opts.onStatus('connecting');
 
     // Start AudioContext & mic capture in parallel with WebSocket (no waterfall wait).
@@ -140,12 +153,22 @@ export class LiveVoiceController {
     void this.outputCtx.resume().catch(() => {});
 
     this.decayTimer = window.setInterval(() => {
-      this.lastOutputLevel *= 0.8;
+      if (this.fallbackActive && this.isSpeaking) {
+        this.lastOutputLevel = 0.35 + Math.random() * 0.38;
+      } else {
+        this.lastOutputLevel *= 0.8;
+      }
       this.lastInputLevel *= 0.8;
       this.opts.onLevels(this.lastInputLevel, this.lastOutputLevel);
     }, 40);
 
-    this.openSocket();
+    // Serverless hosts (e.g. *.vercel.app) do not support persistent WebSockets:
+    // jump straight into hands-free HTTP voice mode with 0ms connection lag.
+    const isVercelHost =
+      typeof window !== 'undefined' && /\.vercel\.app$/i.test(window.location.hostname);
+    if (!isVercelHost) {
+      this.openSocket();
+    }
 
     const micPromise = (async () => {
       const prewarmed = this.opts.prewarmedStream;
@@ -203,20 +226,308 @@ export class LiveVoiceController {
       }
     })();
 
-    await micPromise;
+    const micOk = await micPromise;
+    if (micOk && !this.stopped && isVercelHost) {
+      this.startHttpVoiceFallback();
+    }
+  }
+
+  private isSpeechRecognitionSupported(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition)
+    );
+  }
+
+  private startHttpVoiceFallback(): void {
+    if (this.stopped || this.fallbackActive) return;
+    this.fallbackActive = true;
+
+    // Close unused WebSocket cleanly if any
+    if (this.ws) {
+      try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+
+    if (!this.isSpeechRecognitionSupported()) {
+      this.opts.onStatus(
+        'error',
+        'La reconnaissance vocale n’est pas prise en charge par ce navigateur. Essayez Chrome, Edge ou Safari.'
+      );
+      return;
+    }
+
+    // Monitor mic level gently so the voice sphere reacts while the user speaks
+    if (this.inputCtx && this.mediaStream && !this.fallbackMicAnalyser) {
+      try {
+        const source = this.inputCtx.createMediaStreamSource(this.mediaStream);
+        const proc = this.inputCtx.createScriptProcessor(2048, 1, 1);
+        const silent = this.inputCtx.createGain();
+        silent.gain.value = 0;
+        proc.onaudioprocess = (e) => {
+          if (this.stopped || this.muted || this.isSpeaking) return;
+          const level = computeRms(e.inputBuffer.getChannelData(0));
+          this.lastInputLevel = Math.max(this.lastInputLevel * 0.65, level);
+        };
+        source.connect(proc);
+        proc.connect(silent);
+        silent.connect(this.inputCtx.destination);
+        this.fallbackMicAnalyser = { ctx: this.inputCtx, source, proc };
+      } catch {
+        // Non-fatal: orb still animates cleanly during speech output
+      }
+    }
+
+    this.opts.onStatus(this.muted ? 'muted' : 'listening');
+    if (!this.muted) {
+      this.beginRecognitionTurn();
+    }
+  }
+
+  private beginRecognitionTurn(): void {
+    if (this.stopped || !this.fallbackActive || this.muted || this.fallbackBusy || this.isSpeaking) {
+      return;
+    }
+    this.stopRecognition();
+
+    const SpeechRec =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    const rec = new SpeechRec();
+    const langCode =
+      this.opts.language === 'en'
+        ? 'en-US'
+        : this.opts.language === 'es'
+        ? 'es-ES'
+        : 'fr-FR';
+    rec.lang = langCode;
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.maxAlternatives = 1;
+
+    let finalTranscript = '';
+    let sentThisTurn = false;
+    let lastShownLength = 0;
+
+    rec.onresult = (event: any) => {
+      if (this.stopped || !this.fallbackActive) return;
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const piece = res?.[0]?.transcript || '';
+        if (res.isFinal) {
+          finalTranscript += piece;
+        } else {
+          interim += piece;
+        }
+      }
+      const preview = `${finalTranscript}${interim}`.trim();
+      if (preview) {
+        const delta = preview.slice(lastShownLength);
+        if (delta) {
+          this.opts.onInputTranscript(delta);
+          lastShownLength = preview.length;
+        } else if (interim) {
+          this.opts.onInputTranscript('');
+        }
+      }
+    };
+
+    rec.onerror = (ev: any) => {
+      if (this.stopped || !this.fallbackActive) return;
+      const errCode = ev?.error;
+      if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+        this.opts.onStatus(
+          'error',
+          'Accès au micro bloqué. Autorisez le microphone dans les réglages du navigateur.'
+        );
+        return;
+      }
+      // Benign silence / aborted errors -> loop listening seamlessly
+      if (!this.muted && !this.fallbackBusy && !this.isSpeaking) {
+        this.scheduleNextRecognitionTurn(300);
+      }
+    };
+
+    rec.onend = () => {
+      if (this.recognition === rec) this.recognition = null;
+      if (this.stopped || !this.fallbackActive || this.muted) return;
+      const spoken = finalTranscript.trim();
+      if (spoken && !sentThisTurn) {
+        sentThisTurn = true;
+        void this.sendHttpVoiceTurn(spoken);
+      } else if (!this.fallbackBusy && !this.isSpeaking) {
+        this.scheduleNextRecognitionTurn(220);
+      }
+    };
+
+    this.recognition = rec;
+    try {
+      rec.start();
+    } catch {
+      this.scheduleNextRecognitionTurn(400);
+    }
+  }
+
+  private scheduleNextRecognitionTurn(delayMs: number): void {
+    if (this.fallbackRestartTimer !== null) {
+      window.clearTimeout(this.fallbackRestartTimer);
+    }
+    this.fallbackRestartTimer = window.setTimeout(() => {
+      this.fallbackRestartTimer = null;
+      this.beginRecognitionTurn();
+    }, delayMs);
+  }
+
+  private stopRecognition(): void {
+    if (this.fallbackRestartTimer !== null) {
+      window.clearTimeout(this.fallbackRestartTimer);
+      this.fallbackRestartTimer = null;
+    }
+    if (this.recognition) {
+      try {
+        this.recognition.onresult = null;
+        this.recognition.onerror = null;
+        this.recognition.onend = null;
+        this.recognition.abort();
+      } catch {
+        // ignore
+      }
+      this.recognition = null;
+    }
+  }
+
+  private async sendHttpVoiceTurn(spokenText: string): Promise<void> {
+    if (this.stopped || !this.fallbackActive) return;
+    this.fallbackBusy = true;
+    this.fallbackHistory.push({ role: 'user', content: spokenText });
+    this.fallbackHistory = this.fallbackHistory.slice(-24);
+
+    const controller = new AbortController();
+    this.fallbackAbort = controller;
+
+    const voiceStyleNote =
+      'Mode conversation vocale en direct : réponds brièvement, naturellement et à l’oral (sans Markdown, sans listes à puces ni formules brutes). Ne te présente jamais spontanément.';
+    const combinedInstructions = [this.opts.customInstructions || '', voiceStyleNote]
+      .filter(Boolean)
+      .join('\n');
+
+    let reply = '';
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          modelId: 'auto',
+          thinkingLevel: 'minimal',
+          style: 'concise',
+          useWebSearch: false,
+          autoFallback: true,
+          language: this.opts.language,
+          customInstructions: combinedInstructions,
+          messages: this.fallbackHistory,
+          attachments: [],
+        }),
+      });
+      if (!resp.ok) {
+        const e = await resp.json().catch(() => ({}));
+        throw new Error(e.error || `Erreur vocale (${resp.status})`);
+      }
+      await consumeSSE(resp, (event, data) => {
+        if (this.stopped || !this.fallbackActive) return;
+        if (event === 'delta' && data.text) {
+          reply += data.text;
+          this.opts.onOutputTranscript(data.text);
+        } else if (event === 'error') {
+          throw new Error(data.error || 'Erreur pendant la réponse vocale.');
+        }
+      });
+
+      const cleanReply = reply.trim();
+      if (!cleanReply || this.stopped || !this.fallbackActive) {
+        this.fallbackBusy = false;
+        if (!this.stopped && !this.muted) this.scheduleNextRecognitionTurn(250);
+        return;
+      }
+
+      this.fallbackHistory.push({ role: 'assistant', content: cleanReply });
+      this.fallbackBusy = false;
+      this.isSpeaking = true;
+      this.opts.onStatus('speaking');
+
+      const started = speakFullText(cleanReply, this.opts.language, {
+        onEnd: () => {
+          this.opts.onTurnComplete();
+          this.isSpeaking = false;
+          this.lastOutputLevel = 0;
+          if (!this.stopped && this.fallbackActive) {
+            this.opts.onStatus(this.muted ? 'muted' : 'listening');
+            if (!this.muted) {
+              this.scheduleNextRecognitionTurn(250);
+            }
+          }
+        },
+        onError: () => {
+          this.opts.onTurnComplete();
+          this.isSpeaking = false;
+          this.lastOutputLevel = 0;
+          if (!this.stopped && this.fallbackActive) {
+            this.opts.onStatus(this.muted ? 'muted' : 'listening');
+            if (!this.muted) {
+              this.scheduleNextRecognitionTurn(350);
+            }
+          }
+        },
+      });
+      if (!started) {
+        this.opts.onTurnComplete();
+        this.isSpeaking = false;
+        if (!this.stopped && !this.muted) {
+          this.opts.onStatus('listening');
+          this.scheduleNextRecognitionTurn(250);
+        }
+      }
+    } catch (err) {
+      this.fallbackBusy = false;
+      this.isSpeaking = false;
+      if ((err as Error)?.name === 'AbortError' || this.stopped) return;
+      this.opts.onStatus(
+        'error',
+        err instanceof Error ? err.message : 'Erreur de connexion vocale.'
+      );
+    } finally {
+      if (this.fallbackAbort === controller) {
+        this.fallbackAbort = null;
+      }
+    }
   }
 
   private scheduleReconnect(reason?: string): void {
-    if (this.stopped) return;
-    if (this.retryCount < 2) {
+    if (this.stopped || this.fallbackActive) return;
+    if (!this.hadReady && this.retryCount >= 1) {
+      // WebSocket endpoint unreachable (e.g. serverless deployment) -> switch seamlessly to HTTP voice mode
+      this.startHttpVoiceFallback();
+      return;
+    }
+    if (this.retryCount < 1) {
       this.retryCount += 1;
       this.wsReady = false;
       this.opts.onStatus('connecting');
       if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
       this.retryTimer = window.setTimeout(() => {
         this.retryTimer = null;
-        if (!this.stopped) this.openSocket();
-      }, 350 * this.retryCount);
+        if (!this.stopped && !this.fallbackActive) this.openSocket();
+      }, 300);
       return;
     }
     this.opts.onStatus('error', reason || 'Connexion vocale interrompue. Appuyez sur Réessayer.');
@@ -426,6 +737,20 @@ export class LiveVoiceController {
         track.enabled = !muted;
       }
     }
+    if (this.fallbackActive) {
+      if (muted) {
+        this.stopRecognition();
+        this.fallbackAbort?.abort();
+        stopSpeaking();
+        this.isSpeaking = false;
+        this.fallbackBusy = false;
+        this.opts.onStatus('muted');
+      } else {
+        this.opts.onStatus('listening');
+        this.beginRecognitionTurn();
+      }
+      return;
+    }
     if (!this.isSpeaking) {
       this.opts.onStatus(muted ? 'muted' : 'listening');
     }
@@ -453,6 +778,23 @@ export class LiveVoiceController {
       window.clearInterval(this.decayTimer);
       this.decayTimer = null;
     }
+    this.stopRecognition();
+    this.fallbackAbort?.abort();
+    this.fallbackAbort = null;
+    if (this.fallbackActive) {
+      stopSpeaking();
+    }
+    if (this.fallbackMicAnalyser) {
+      try {
+        this.fallbackMicAnalyser.proc.disconnect();
+        this.fallbackMicAnalyser.source.disconnect();
+      } catch {
+        // Ignore
+      }
+      this.fallbackMicAnalyser = null;
+    }
+    this.fallbackActive = false;
+    this.fallbackBusy = false;
     this.stopPlayback();
 
     try {

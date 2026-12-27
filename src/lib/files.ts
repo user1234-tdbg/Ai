@@ -7,17 +7,54 @@ const MAX_LOCAL_TEXT_CHARS = 120_000;
 const LOCAL_TEXT_EXT_RE =
   /\.(txt|md|markdown|csv|tsv|json|xml|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|cc|h|hpp|cs|go|rs|php|rb|sql|yaml|yml|toml|ini|env|log|sh|bash|bat|tex|latex|r|kt|swift)$/i;
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      const idx = result.indexOf(',');
-      resolve(idx >= 0 ? result.slice(idx + 1) : result);
-    };
-    reader.onerror = () => reject(new Error(`Impossible de lire "${file.name}".`));
-    reader.readAsDataURL(file);
-  });
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  // Primary: FileReader
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const idx = result.indexOf(',');
+        resolve(idx >= 0 ? result.slice(idx + 1) : result);
+      };
+      reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+      reader.readAsDataURL(file);
+    });
+  } catch {
+    // Fallback: arrayBuffer() works reliably for many Android/iOS content:// files
+    try {
+      const buf = await file.arrayBuffer();
+      if (buf.byteLength === 0) {
+        throw new Error(`"${file.name}" est vide ou inaccessible.`);
+      }
+      return arrayBufferToBase64(buf);
+    } catch {
+      throw new Error(
+        `Impossible de lire "${file.name}". Essayez de l'enregistrer d'abord sur votre appareil avant de l'importer.`
+      );
+    }
+  }
+}
+
+function sniffMimeFromBase64(b64: string): string | null {
+  const head = b64.slice(0, 24);
+  if (head.startsWith('JVBERi0')) return 'application/pdf'; // %PDF-
+  if (head.startsWith('/9j/')) return 'image/jpeg'; // FF D8 FF
+  if (head.startsWith('iVBORw0KGgo')) return 'image/png'; // PNG header
+  if (head.startsWith('R0lGOD')) return 'image/gif'; // GIF header
+  if (head.startsWith('UklGR')) return 'image/webp'; // RIFF...WEBP
+  return null;
 }
 
 function normalizeImageMime(mimeType: string, fileName: string): string {
@@ -177,8 +214,11 @@ async function buildImageThumbnail(base64: string, mimeType: string): Promise<st
 }
 
 async function parseErrorResponse(resp: Response, fallback: string): Promise<string> {
+  if (resp.status === 404) {
+    return 'Service de lecture de fichiers introuvable (404). Vérifiez que l’application est bien redéployée avec son serveur API.';
+  }
   if (resp.status === 413) {
-    return 'Ce fichier est trop volumineux pour être traité. Réduisez sa taille (max 15 Mo).';
+    return 'Ce fichier est trop volumineux pour être traité. Réduisez sa taille ou convertissez-le en PDF plus léger.';
   }
   if (resp.status === 429) {
     return 'Trop de requêtes simultanées. Patientez quelques secondes et réessayez.';
@@ -271,7 +311,13 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
     mimeType === 'application/json' ||
     mimeType === 'application/xml';
   if (isLocalText) {
-    const rawText = await file.text();
+    let rawText = '';
+    try {
+      rawText = await file.text();
+    } catch {
+      const buf = await file.arrayBuffer();
+      rawText = new TextDecoder('utf-8', { fatal: false }).decode(buf);
+    }
     const isCsv = /\.(csv|tsv)$/i.test(lowerName) || mimeType === 'text/csv';
     const trimmed =
       rawText.length > MAX_LOCAL_TEXT_CHARS
@@ -297,13 +343,18 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   }
 
   const base64 = await fileToBase64(file);
+  const sniffedMime = sniffMimeFromBase64(base64);
+  const effectiveMime =
+    mimeType && mimeType !== 'application/octet-stream'
+      ? mimeType
+      : sniffedMime || mimeType;
 
   // 3. Images: normalize + compress cleanly for fast, reliable multimodal analysis
   if (
-    mimeType.startsWith('image/') ||
+    effectiveMime.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|heic|heif|avif|bmp)$/i.test(lowerName)
   ) {
-    const initialMime = normalizeImageMime(mimeType, file.name);
+    const initialMime = normalizeImageMime(effectiveMime, file.name);
     const optimized = await compressImageIfNeeded(file, base64, initialMime);
     const previewUrl = await buildImageThumbnail(optimized.base64, optimized.mimeType);
     return {
@@ -318,8 +369,8 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
     };
   }
 
-  // 4. PDF: native Gemini document block
-  if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
+  // 4. PDF: native Gemini document block (also catch extensionless PDFs via magic bytes)
+  if (effectiveMime === 'application/pdf' || lowerName.endsWith('.pdf')) {
     return {
       id,
       name: file.name,
