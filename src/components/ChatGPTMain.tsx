@@ -259,6 +259,7 @@ interface ChatMessageListProps {
   onEditImage: (editPrompt: string, currentImageUrl: string) => void;
   onPreviewPhoto: (src: string, name: string) => void;
   onCancelOffline?: (msgId: string) => void;
+  onRetryOffline?: (msgId: string) => void;
   disabled?: boolean;
 }
 
@@ -283,6 +284,7 @@ const ChatMessageList = memo(function ChatMessageList({
   onEditImage,
   onPreviewPhoto,
   onCancelOffline,
+  onRetryOffline,
   disabled = false,
 }: ChatMessageListProps) {
   const userTextRefs = useRef<Record<string, HTMLParagraphElement | null>>({});
@@ -393,6 +395,15 @@ const ChatMessageList = memo(function ChatMessageList({
                           <Clock className="h-3 w-3" />
                           En attente de connexion…
                         </span>
+                        {onRetryOffline && (
+                          <button
+                            type="button"
+                            onClick={() => onRetryOffline(msg.id)}
+                            className="font-medium underline decoration-amber-500/60 hover:text-amber-700 dark:hover:text-amber-300"
+                          >
+                            Réessayer
+                          </button>
+                        )}
                         {onCancelOffline && (
                           <button
                             type="button"
@@ -919,7 +930,6 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         ? (promptText || filesToSend[0]?.name || 'Nouveau chat').slice(0, 48)
         : conversationRef.current?.title || 'Chat');
 
-    const isOfflineNow = typeof navigator !== 'undefined' && !navigator.onLine;
     const userMsg: ChatMessage = queuedResume
       ? historyBase.find((m) => m.id === queuedResume.msgId) || {
           id: queuedResume.msgId,
@@ -934,7 +944,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           content: promptText || 'Analyse les fichiers joints.',
           createdAt: now,
           attachments: filesToSend.map(({ dataBase64: _d, ...rest }) => rest),
-          pendingOffline: isOfflineNow,
+          pendingOffline: false,
         };
 
     const nextHistory = queuedResume
@@ -996,11 +1006,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     }
     setErrorMsg(null);
 
-    // If offline when sending, queue immediately just like ChatGPT and send automatically on reconnect
-    if (!queuedResume && isOfflineNow) {
-      queueCurrentUserMessage(nextHistory);
-      return;
-    }
+    // Always attempt the live request first (navigator.onLine can report false-negatives on mobile/WebViews).
+    // Only queue as pendingOffline if fetch actually fails with a network error.
 
     setLocalMessages(nextHistory);
     setStreaming(true);
@@ -1242,10 +1249,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             try {
               await runChatRequest();
             } catch (firstErr) {
-              if (controller.signal.aborted || isLikelyNetworkError(firstErr)) throw firstErr;
+              if (controller.signal.aborted) throw firstErr;
               if (bufRef.current && bufRef.current.content.trim().length > 0) throw firstErr;
               timedOut = false;
-              await new Promise((r) => window.setTimeout(r, 120));
+              await new Promise((r) => window.setTimeout(r, isLikelyNetworkError(firstErr) ? 350 : 120));
               if (controller.signal.aborted) throw firstErr;
               await runChatRequest();
             }
@@ -1361,17 +1368,34 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     [onSaveConversation]
   );
 
-  // Auto-send queued offline messages sequentially when connectivity returns (ChatGPT behavior)
+  const handleRetryOfflineMessage = useCallback(
+    (msgId: string) => {
+      const queue = loadOfflineQueue();
+      const item = queue.find((q) => q.msgId === msgId);
+      if (item) {
+        void drainOfflineQueueRef.current();
+        return;
+      }
+      const historyForItem = localMessagesRef.current;
+      const idx = historyForItem.findIndex((m) => m.id === msgId);
+      if (idx >= 0) {
+        const target = historyForItem[idx];
+        const prior = historyForItem.slice(0, idx);
+        void sendMessageRef.current(target.content, prior);
+      }
+    },
+    []
+  );
+
+  // Auto-send queued offline messages sequentially when connectivity returns (probing /api/health so flaky navigator.onLine never blocks forever)
   drainOfflineQueueRef.current = async () => {
     if (drainingQueueRef.current || streamingRef.current) return;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
     const queue = loadOfflineQueue();
     if (queue.length === 0) return;
 
     drainingQueueRef.current = true;
     try {
       for (const item of queue) {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
         const activeConvId = conversationRef.current?.id;
         // Only auto-stream directly into the active thread if it matches; otherwise send headlessly
         if (activeConvId === item.convId || !activeConvId) {
@@ -1474,19 +1498,35 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         void drainOfflineQueueRef.current();
       }, 250);
     };
+    const probeAndDrain = async () => {
+      if (drainingQueueRef.current || streamingRef.current) return;
+      if (loadOfflineQueue().length === 0) return;
+      try {
+        const resp = await fetch('/api/health', { cache: 'no-store' });
+        if (resp.ok) {
+          void drainOfflineQueueRef.current();
+        }
+      } catch {
+        // Still offline — wait for next tick
+      }
+    };
     window.addEventListener('online', kickDrain);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        kickDrain();
+      if (document.visibilityState === 'visible') {
+        void probeAndDrain();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
-    if (typeof navigator !== 'undefined' && navigator.onLine && loadOfflineQueue().length > 0) {
-      kickDrain();
+    if (loadOfflineQueue().length > 0) {
+      void probeAndDrain();
     }
+    const intervalId = window.setInterval(() => {
+      void probeAndDrain();
+    }, 8000);
     return () => {
       window.removeEventListener('online', kickDrain);
       document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
     };
   }, []);
 
@@ -2295,6 +2335,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   }}
                   onPreviewPhoto={(src, name) => setPreviewPhoto({ src, name })}
                   onCancelOffline={handleCancelOfflineMessage}
+                  onRetryOffline={handleRetryOfflineMessage}
                   disabled={streaming}
                 />
 
