@@ -1,7 +1,7 @@
 import type { SubscriptionPlanId } from '../types/tdbg.ts';
 
 export const ASSETS = {
-  emblem: '/assets/aistudio/1798196970396_e849cdbd.jpg',
+  emblem: '/assets/tdbg/emblem.jpg',
   welcomeBanner: '/src/assets/images/welcome_workspace_banner_1798021511083.jpg',
   studentCard: '/src/assets/images/student_study_card_1798021509531.jpg',
   documentCard: '/src/assets/images/document_lab_card_1798021509757.jpg',

@@ -1002,7 +1002,10 @@ app.post('/api/omni/image', async (req, res) => {
   try {
     const ai = getGeminiClient();
     if (!ai) {
-      return res.status(503).json({ error: 'Service d’illustration temporairement indisponible.' });
+      return res.status(503).json({
+        error:
+          'Cette demande d’image dépasse la portée directe de TDBG AI pour le moment. Essayez plutôt **TDBG OMNI** pour la générer.',
+      });
     }
 
     const { prompt = '', aspectRatio = '1:1', referenceImage } = req.body ?? {};
@@ -1071,7 +1074,8 @@ Rules:
 
     if (!validSvg) {
       return res.status(422).json({
-        error: 'L’illustration générée est incomplète. Essayez de reformuler votre description.',
+        error:
+          'Cette image dépasse actuellement la portée de génération rapide de TDBG AI. Essayez de passer sur **TDBG OMNI** avec une description plus précise.',
       });
     }
 
@@ -1084,7 +1088,9 @@ Rules:
     });
   } catch (err) {
     console.error('[TDBG OMNI] Illustration error:', err);
-    res.status(500).json({ error: formatUpstreamError(err) });
+    res.status(500).json({
+      error: `${formatUpstreamError(err)} Si la demande dépasse la portée de TDBG AI, essayez directement **TDBG OMNI**.`,
+    });
   }
 });
 

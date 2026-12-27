@@ -147,10 +147,13 @@
   white-space: nowrap;
 }
 .tdbg-prose a {
-  color: #10a37f;
+  color: #2e7d6b;
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
+}
+.dark .tdbg-prose a {
+  color: #78b8a7;
 }
 .tdbg-prose hr {
   border: none;
@@ -365,15 +368,33 @@
 }
 .tdbg-image-skeleton {
   background: linear-gradient(
-    115deg,
-    rgba(16, 185, 129, 0.12) 0%,
-    rgba(56, 189, 248, 0.22) 28%,
-    rgba(168, 85, 247, 0.16) 50%,
-    rgba(245, 158, 11, 0.18) 72%,
-    rgba(16, 185, 129, 0.12) 100%
+    110deg,
+    #f2f2f2 0%,
+    #e8e8e8 45%,
+    #f2f2f2 100%
   );
-  background-size: 240% 240%;
-  animation: tdbgShimmerMove 3.2s linear infinite;
+  background-size: 220% 100%;
+  animation: tdbgShimmerMove 2.2s linear infinite;
+}
+.dark .tdbg-image-skeleton {
+  background: linear-gradient(
+    110deg,
+    #282828 0%,
+    #323232 45%,
+    #282828 100%
+  );
+  background-size: 220% 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tdbg-image-skeleton,
+  .tdbg-ambient-orb,
+  .tdbg-ambient-orb-alt,
+  .voice-orb-swirl,
+  .voice-orb-swirl-reverse,
+  .voice-orb-breathe {
+    animation: none;
+  }
 }
 
 @keyframes tdbgImageReveal {

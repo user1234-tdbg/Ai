@@ -108,11 +108,9 @@ export const TdbgImageSkeleton = memo(function TdbgImageSkeleton({
       role="status"
       aria-live="polite"
     >
-      <div className="pointer-events-none absolute -left-10 -top-10 h-32 w-32 rounded-full bg-emerald-400/25 blur-2xl" />
-      <div className="pointer-events-none absolute -bottom-10 -right-10 h-36 w-36 rounded-full bg-sky-400/25 blur-2xl" />
       <TdbgCompanion active size="md" showLabel={false} />
-      <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-white/80 px-4 py-1.5 text-[13px] font-medium text-[#0D0D0D] shadow-xs backdrop-blur-md dark:bg-[#171717]/80 dark:text-[#ECECEC]">
-        <Sparkles className="h-3.5 w-3.5 text-emerald-500 animate-pulse" />
+      <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-white/85 px-4 py-1.5 text-[13px] font-medium text-[#0D0D0D] dark:bg-[#2F2F2F]/90 dark:text-[#ECECEC]">
+        <Sparkles className="h-3.5 w-3.5 text-[#5D5D5D] dark:text-[#B4B4B4]" />
         <span>{label}</span>
       </div>
     </div>
@@ -251,7 +249,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
 
   return (
     <>
-      <div className="tdbg-image-reveal mb-3 w-full max-w-[540px] overflow-hidden rounded-3xl border border-black/8 bg-[#F8F9FA] shadow-[0_6px_28px_rgba(0,0,0,0.06)] dark:border-white/10 dark:bg-[#1A1A1D] dark:shadow-[0_10px_32px_rgba(0,0,0,0.35)]">
+      <div className="tdbg-image-reveal mb-3 w-full max-w-[540px] overflow-hidden rounded-3xl border border-black/10 bg-[#F4F4F4] dark:border-white/10 dark:bg-[#262626]">
         {/* Clean editorial image showcase */}
         <div className="group relative min-h-[220px]">
           {imgFailed ? (
@@ -300,7 +298,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/75 disabled:opacity-60"
               >
                 {doneAction === 'shared' ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
+                  <Check className="h-4 w-4 text-white" />
                 ) : (
                   <Share2 className="h-4 w-4" />
                 )}
@@ -314,7 +312,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
                 className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-black/75 disabled:opacity-60"
               >
                 {doneAction === 'downloaded' ? (
-                  <Check className="h-4 w-4 text-emerald-400" />
+                  <Check className="h-4 w-4 text-white" />
                 ) : (
                   <Download className="h-4 w-4" />
                 )}
@@ -333,9 +331,9 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
         </div>
 
         {/* Sleek bottom action bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-white/80 px-3.5 py-2.5 text-xs text-[#5D5D5D] backdrop-blur-xs dark:bg-[#232327]/90 dark:text-[#B4B4B4]">
-          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#5D5D5D] dark:text-[#C7C7CC]">
-            <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F9F9F9] px-3.5 py-2.5 text-xs text-[#5D5D5D] dark:bg-[#2F2F2F] dark:text-[#B4B4B4]">
+          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[#5D5D5D] dark:text-[#B4B4B4]">
+            <Sparkles className="h-3.5 w-3.5 text-[#8E8E8E]" />
             {label}
           </span>
 
@@ -368,7 +366,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
               className="inline-flex items-center gap-1 rounded-full border border-black/10 bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 disabled:opacity-60 dark:border-white/15 dark:bg-[#2F2F2F] dark:text-white dark:hover:bg-white/10"
             >
               {doneAction === 'downloaded' ? (
-                <Check className="h-3.5 w-3.5 text-[#10A37F]" />
+                <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" />
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
@@ -384,7 +382,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
               className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 transition-colors hover:bg-black/6 hover:text-[#0D0D0D] disabled:opacity-50 dark:hover:bg-white/10 dark:hover:text-white"
             >
               {doneAction === 'copied' ? (
-                <Check className="h-3.5 w-3.5 text-[#10A37F]" />
+                <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
@@ -399,7 +397,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
               className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 transition-colors hover:bg-black/6 hover:text-[#0D0D0D] disabled:opacity-50 dark:hover:bg-white/10 dark:hover:text-white"
             >
               {doneAction === 'shared' ? (
-                <Check className="h-3.5 w-3.5 text-[#10A37F]" />
+                <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" />
               ) : (
                 <Share2 className="h-3.5 w-3.5" />
               )}
@@ -439,7 +437,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
                   title="Bonne image"
                   aria-label="Bonne image"
                   className={`rounded-full p-1.5 transition-colors hover:bg-black/6 dark:hover:bg-white/10 ${
-                    feedback === 'up' ? 'text-[#10A37F]' : ''
+                    feedback === 'up' ? 'text-[#0D0D0D] dark:text-[#ECECEC]' : ''
                   }`}
                 >
                   <ThumbsUp className="h-3.5 w-3.5" />
@@ -532,7 +530,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
               className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-[#0D0D0D] hover:opacity-90 disabled:opacity-60"
             >
               {doneAction === 'saved' ? (
-                <Check className="h-4 w-4 text-[#10A37F]" />
+                <Check className="h-4 w-4 text-[#0D0D0D]" />
               ) : (
                 <ImageDown className="h-4 w-4" />
               )}
@@ -554,7 +552,7 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
               className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25 disabled:opacity-60"
             >
               {doneAction === 'copied' ? (
-                <Check className="h-4 w-4 text-emerald-400" />
+                <Check className="h-4 w-4 text-white" />
               ) : (
                 <Copy className="h-4 w-4" />
               )}

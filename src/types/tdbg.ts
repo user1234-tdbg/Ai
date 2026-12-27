@@ -85,6 +85,7 @@ export interface ChatMessage {
   isError?: boolean;
   isStreaming?: boolean;
   pendingOffline?: boolean;
+  feedback?: 'up' | 'down';
 }
 
 export interface Conversation {
@@ -131,6 +132,9 @@ export interface StoredFileRecord {
   kind: Attachment['kind'];
   summary?: string;
   extractedPreview?: string;
+  conversationId?: string;
+  source?: 'uploaded' | 'generated';
+  previewDataUrl?: string;
   uploadedAt: number;
 }
 

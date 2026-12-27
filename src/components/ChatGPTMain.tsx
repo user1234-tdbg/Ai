@@ -80,6 +80,7 @@ import { AboutTdbgGroupView } from './AboutTdbgGroupView.tsx';
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { compressImageForStorage } from '../lib/imageGallery.ts';
 import type { LiveTranscriptTurn } from '../lib/liveVoice.ts';
 
 interface ChatGPTMainProps {
@@ -91,6 +92,7 @@ interface ChatGPTMainProps {
   onOpenMobileSidebar: () => void;
   onNewChat: () => void;
   onSaveConversation: (conv: Conversation) => void;
+  onSaveFeedback?: (convId: string, msgId: string, feedback: 'up' | 'down' | null) => void;
   onRecordFile: (record: StoredFileRecord) => void;
   googleUser: GoogleAccountInfo | null;
   onOpenAuth: (mode: 'login' | 'signup') => void;
@@ -363,7 +365,7 @@ const ChatMessageList = memo(function ChatMessageList({
                                   key={att.id}
                                   className="flex items-center gap-2 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs text-[#0D0D0D] dark:border-white/10 dark:bg-[#2F2F2F] dark:text-[#ECECEC]"
                                 >
-                                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
                                     <FileText className="h-4 w-4" />
                                   </div>
                                   <div className="min-w-0">
@@ -423,7 +425,7 @@ const ChatMessageList = memo(function ChatMessageList({
                         aria-label="Copier"
                         className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                       >
-                        {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                         <span className="hidden sm:inline">{copiedId === msg.id ? 'Copié' : 'Copier'}</span>
                       </button>
                       <button
@@ -453,7 +455,7 @@ const ChatMessageList = memo(function ChatMessageList({
                         aria-label="Partager"
                         className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                       >
-                        {sharedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                        {sharedId === msg.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Share2 className="h-3.5 w-3.5" />}
                         <span className="hidden sm:inline">{sharedId === msg.id ? 'Partagé' : 'Partager'}</span>
                       </button>
                     </div>
@@ -541,7 +543,7 @@ const ChatMessageList = memo(function ChatMessageList({
                         href={src.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[#5D5D5D] hover:text-[#10A37F] dark:border-white/10 dark:text-[#B4B4B4]"
+                        className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[#5D5D5D] transition-colors hover:bg-black/5 hover:text-[#0D0D0D] dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-white/8 dark:hover:text-[#ECECEC]"
                       >
                         <ExternalLink className="h-3 w-3 shrink-0" />
                         <span className="truncate">
@@ -559,7 +561,7 @@ const ChatMessageList = memo(function ChatMessageList({
                     title="Copier"
                     className="rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                   >
-                    {copiedId === msg.id ? <Check className="h-4 w-4 text-[#10A37F]" /> : <Copy className="h-4 w-4" />}
+                    {copiedId === msg.id ? <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-4 w-4" />}
                   </button>
                   <button
                     type="button"
@@ -568,7 +570,7 @@ const ChatMessageList = memo(function ChatMessageList({
                     aria-label="Partager la réponse"
                     className="rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                   >
-                    {sharedId === msg.id ? <Check className="h-4 w-4 text-[#10A37F]" /> : <Share2 className="h-4 w-4" />}
+                    {sharedId === msg.id ? <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Share2 className="h-4 w-4" />}
                   </button>
                   <button
                     type="button"
@@ -597,7 +599,7 @@ const ChatMessageList = memo(function ChatMessageList({
                     className="touch-manipulation rounded-lg p-1.5 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                   >
                     {speakingId === msg.id ? (
-                      <VolumeX className="h-4 w-4 text-[#10A37F]" />
+                      <VolumeX className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" />
                     ) : (
                       <Volume2 className="h-4 w-4" />
                     )}
@@ -635,6 +637,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   onOpenMobileSidebar,
   onNewChat,
   onSaveConversation,
+  onSaveFeedback,
   onRecordFile,
   googleUser,
   onOpenAuth,
@@ -689,6 +692,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const localMessagesRef = useRef<ChatMessage[]>(localMessages);
   const conversationRef = useRef<Conversation | null>(conversation);
   const streamingRef = useRef(streaming);
+  const feedbackRef = useRef<Record<string, 'up' | 'down'>>(feedback);
   const drainingQueueRef = useRef(false);
   const sendMessageRef = useRef<
     (textOverride?: string, historyOverride?: ChatMessage[]) => Promise<void>
@@ -698,10 +702,19 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   localMessagesRef.current = localMessages;
   conversationRef.current = conversation;
   streamingRef.current = streaming;
+  feedbackRef.current = feedback;
 
   useEffect(() => {
     if (!streaming) {
-      setLocalMessages(conversation?.messages || []);
+      const nextMsgs = conversation?.messages || [];
+      setLocalMessages(nextMsgs);
+      const hydratedFeedback: Record<string, 'up' | 'down'> = {};
+      for (const m of nextMsgs) {
+        if (m.feedback === 'up' || m.feedback === 'down') {
+          hydratedFeedback[m.id] = m.feedback;
+        }
+      }
+      setFeedback(hydratedFeedback);
       stickBottomRef.current = true;
       setShowScrollBottom(false);
     }
@@ -826,6 +839,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               size: att.size,
               kind: att.kind,
               summary: att.summary,
+              extractedPreview: att.extractedText?.slice(0, 1000),
+              conversationId: conversationRef.current?.id,
               uploadedAt: Date.now(),
             });
           } else {
@@ -1056,11 +1071,16 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-          throw new Error(data.error || `Erreur (${resp.status})`);
+          throw new Error(
+            data.error ||
+              'Cette image dépasse la portée directe de TDBG AI. Essayez de passer sur **TDBG OMNI**.'
+          );
         }
         const rawDataUrl = typeof data.imageDataUrl === 'string' ? data.imageDataUrl.trim() : '';
         if (!/^data:image\/(svg\+xml|png|jpeg|jpg|webp);(?:charset=utf-8;)?base64,/i.test(rawDataUrl)) {
-          throw new Error('L’illustration n’a pas pu être générée. Cliquez sur Régénérer.');
+          throw new Error(
+            'Cette image dépasse la portée directe de TDBG AI pour le moment. Essayez plutôt **TDBG OMNI** pour la créer.'
+          );
         }
         generatedImageUrl = rawDataUrl;
         if (bufRef.current) {
@@ -1320,12 +1340,24 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           ? 'Réponse interrompue. Cliquez sur Régénérer pour relancer.'
           : 'Aucune réponse reçue pour le moment. Vérifiez le fichier ou réessayez.');
 
+      const savedModelId =
+        effectiveModeObj.id === 'fusion' ||
+        effectiveModeObj.id === 'reasoning' ||
+        effectiveModeObj.id === 'about'
+          ? 'auto'
+          : effectiveModeObj.id;
+      const savedThinkingLevel: ThinkingLevel = effectiveDeepAnalysis
+        ? 'high'
+        : effectiveModeObj.thinking;
+
       const assistantMsg: ChatMessage = {
         id: `a_${Date.now()}`,
         role: 'assistant',
         content: assistantContent,
         createdAt: Date.now(),
+        modelId: savedModelId,
         resolvedModelName: effectiveModeObj.name,
+        thinkingLevel: savedThinkingLevel,
         sources: buf?.sources.length ? buf.sources : undefined,
         fusionColumns: buf?.fusionColumns,
         imageDataUrl: generatedImageUrl,
@@ -1335,6 +1367,34 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       const finalList = [...nextHistory, assistantMsg];
       setLocalMessages(finalList);
       persistConv(finalList);
+
+      if (generatedImageUrl) {
+        const imgUrlCopy = generatedImageUrl;
+        const imgId = `img_${assistantMsg.id}`;
+        const approxBytes = Math.round((imgUrlCopy.length * 3) / 4);
+        const imgLabel = (promptText || assistantContent || 'Image TDBG OMNI')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 60);
+        void compressImageForStorage(imgUrlCopy, 260000, 560).then((thumb) => {
+          onRecordFile({
+            id: imgId,
+            name: `${imgLabel || 'Image générée'}.jpg`.slice(0, 120),
+            mimeType: imgUrlCopy.startsWith('data:image/svg')
+              ? 'image/svg+xml'
+              : imgUrlCopy.startsWith('data:image/png')
+              ? 'image/png'
+              : 'image/jpeg',
+            size: approxBytes,
+            kind: 'image',
+            source: 'generated',
+            summary: `Image générée · ${effectiveModeObj.name}`.slice(0, 120),
+            conversationId: convId,
+            previewDataUrl: thumb,
+            uploadedAt: Date.now(),
+          });
+        });
+      }
 
       if (!errResult) {
         void logAnalyticsEvent(googleUser?.uid, 'chat_message', effectiveModeObj.id);
@@ -1623,16 +1683,24 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     void sendMessageRef.current(nextText, localMessagesRef.current.slice(0, idx));
   }, []);
 
-  const handleToggleFeedback = useCallback((id: string, kind: 'up' | 'down') => {
-    setFeedback((prev) => {
-      if (prev[id] === kind) {
-        const next = { ...prev };
-        delete next[id];
-        return next;
+  const handleToggleFeedback = useCallback(
+    (id: string, kind: 'up' | 'down') => {
+      const convId = conversationRef.current?.id;
+      const nextVal: 'up' | 'down' | null = feedbackRef.current[id] === kind ? null : kind;
+      setFeedback((prev) => {
+        if (nextVal === null) {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        }
+        return { ...prev, [id]: nextVal };
+      });
+      if (convId && onSaveFeedback) {
+        onSaveFeedback(convId, id, nextVal);
       }
-      return { ...prev, [id]: kind };
-    });
-  }, []);
+    },
+    [onSaveFeedback]
+  );
 
   const handleRegenerate = useCallback((idx: number) => {
     const prev = localMessagesRef.current.slice(0, idx);
@@ -1810,8 +1878,25 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         isFusion: activeMode === 'fusion',
         messages: merged,
       });
+      if (turns.some((t) => t.role === 'assistant')) {
+        void logAnalyticsEvent(
+          googleUser?.uid,
+          'chat_message',
+          activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
+            ? 'auto'
+            : activeMode
+        );
+      }
     },
-    [activeMode, conversation?.createdAt, conversation?.id, conversation?.title, localMessages, onSaveConversation]
+    [
+      activeMode,
+      conversation?.createdAt,
+      conversation?.id,
+      conversation?.title,
+      googleUser?.uid,
+      localMessages,
+      onSaveConversation,
+    ]
   );
 
   const voiceHistory = useMemo(
@@ -1840,7 +1925,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               }}
               aria-label="Descendre en bas"
               title="Descendre en bas"
-              className="-mb-1 inline-flex h-8 w-8 touch-manipulation items-center justify-center rounded-full border-2 border-orange-200 bg-orange-500 text-white shadow-[0_3px_12px_rgba(249,115,22,0.55)] transition-all hover:scale-105 hover:bg-orange-600 active:scale-95"
+              className="mb-1 inline-flex h-8 w-8 touch-manipulation items-center justify-center rounded-full border border-black/10 bg-white text-[#0D0D0D] shadow-sm transition-colors hover:bg-[#F4F4F4] dark:border-white/12 dark:bg-[#2F2F2F] dark:text-[#ECECEC] dark:hover:bg-[#3A3A3A]"
             >
               <ArrowDown className="h-4 w-4" strokeWidth={2.75} />
             </button>
@@ -1884,7 +1969,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 key={att.id}
                 className="flex items-center gap-2.5 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs shadow-xs dark:border-white/12 dark:bg-[#303030]"
               >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
                   <FileText className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
@@ -1986,7 +2071,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               <button
                 type="button"
                 onClick={() => setDeepAnalysis(false)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#38BDF8]/15 px-3 text-[13px] font-medium text-[#0284C7] transition-colors hover:bg-[#38BDF8]/25 dark:bg-[#38BDF8]/20 dark:text-[#7DD3FC] whitespace-nowrap"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-black/8 px-3 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/12 dark:bg-white/12 dark:text-[#ECECEC] dark:hover:bg-white/18 whitespace-nowrap"
               >
                 <Telescope className="h-3.5 w-3.5" />
                 <span>Analyse approfondie</span>
@@ -2000,7 +2085,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   <button
                     type="button"
                     onClick={() => setImageMode(false)}
-                    className="inline-flex h-7 items-center gap-1 rounded-full bg-sky-500/15 px-2.5 text-[12px] font-medium text-sky-600 dark:text-sky-400"
+                    className="inline-flex h-7 items-center gap-1 rounded-full bg-black/8 px-2.5 text-[12px] font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
                     title="Désactiver le mode image"
                   >
                     <ImagePlus className="h-3.5 w-3.5" />
@@ -2061,7 +2146,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 type="button"
                 onClick={() => abortRef.current?.abort()}
                 aria-label="Arrêter"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 dark:bg-white dark:text-[#0D0D0D]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 dark:bg-[#ECECEC] dark:text-[#212121]"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </button>
@@ -2071,7 +2156,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 onClick={() => sendMessage()}
                 disabled={uploading}
                 aria-label="Envoyer"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-[#0D0D0D]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
               >
                 <ArrowUp className="h-[19px] w-[19px]" />
               </button>
@@ -2081,7 +2166,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 onClick={openLiveVoice}
                 title="Mode vocal en temps réel"
                 aria-label="Mode vocal en temps réel"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-all hover:opacity-85 active:scale-95 dark:bg-white dark:text-[#0D0D0D]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-all hover:opacity-85 active:scale-95 dark:bg-[#ECECEC] dark:text-[#212121]"
               >
                 <AudioLines className="h-[19px] w-[19px]" />
               </button>
@@ -2185,7 +2270,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               className="inline-flex items-center gap-1.5 rounded-full border border-black/10 px-3 py-1.5 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
             >
               {shareCopied ? (
-                <Check className="h-3.5 w-3.5 text-[#10A37F]" />
+                <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" />
               ) : (
                 <Share2 className="h-3.5 w-3.5" />
               )}
@@ -2197,7 +2282,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               <button
                 type="button"
                 onClick={() => onOpenAuth('login')}
-                className="rounded-full bg-[#0D0D0D] px-3.5 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#0D0D0D] whitespace-nowrap"
+                className="rounded-full bg-[#0D0D0D] px-3.5 py-1.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90 dark:bg-[#ECECEC] dark:text-[#212121] whitespace-nowrap"
               >
                 Se connecter
               </button>
@@ -2226,16 +2311,6 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         />
       ) : isEmpty ? (
         <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden px-4 pb-16">
-          {/* Subtle animated ambient glow orbs decorating the welcome canvas */}
-          <div
-            aria-hidden="true"
-            className="tdbg-ambient-orb pointer-events-none absolute -left-20 top-10 h-64 w-64 rounded-full bg-emerald-500/10 blur-3xl dark:bg-emerald-500/12"
-          />
-          <div
-            aria-hidden="true"
-            className="tdbg-ambient-orb-alt pointer-events-none absolute -right-16 bottom-10 h-72 w-72 rounded-full bg-sky-500/10 blur-3xl dark:bg-sky-500/12"
-          />
-
           <div className="relative z-10 flex w-full max-w-[768px] flex-col items-center">
             <h1 className="text-center text-[26px] font-medium leading-[1.25] tracking-[-0.02em] text-[#0D0D0D] dark:text-[#ECECEC] md:text-[32px]">
               {activeMode === 'gauth'
@@ -2374,7 +2449,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                       </div>
                     ) : !liveStream.isCreatingImage ? (
                       <div className="flex items-center gap-2 py-2">
-                        <span className="h-3 w-3 rounded-full bg-[#0D0D0D] dark:bg-[#ECECEC] animate-pulse" />
+                        <span className="h-2.5 w-2.5 rounded-full bg-[#5D5D5D] dark:bg-[#B4B4B4] animate-pulse" />
                         {liveStream.statusLabel && (
                           <span className="text-xs text-[#8E8E8E]">{liveStream.statusLabel}</span>
                         )}

@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private profile document isolated per authenticated Google user.",
+      "description": "Private profile document isolated per authenticated Google user, storing identity metadata, usage counters, preferences, and memory facts.",
       "type": "object",
       "properties": {
         "uid": {
@@ -35,12 +35,40 @@
         "timezone": {
           "type": "string",
           "maxLength": 80,
-          "description": "Browser IANA timezone (e.g. Europe/Paris)."
+          "description": "Browser IANA timezone (e.g. Africa/Ouagadougou)."
         },
         "deviceType": {
           "type": "string",
           "enum": ["mobile", "tablet", "desktop"],
           "description": "Coarse device category."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["fr", "en", "es"],
+          "description": "Preferred UI and response language."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"],
+          "description": "Preferred UI theme."
+        },
+        "customInstructions": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "User custom system instructions."
+        },
+        "memoryEnabled": {
+          "type": "boolean",
+          "description": "Whether persistent user memory is enabled."
+        },
+        "memoryFacts": {
+          "type": "array",
+          "description": "Bounded list of saved user memory facts (max 30)."
+        },
+        "lastMode": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Last active chat mode."
         },
         "totalMessages": {
           "type": "integer",
@@ -49,6 +77,10 @@
         "totalImages": {
           "type": "integer",
           "description": "Total images generated."
+        },
+        "totalConversations": {
+          "type": "integer",
+          "description": "Total conversations created."
         },
         "lastActiveAt": {
           "type": "string",
@@ -73,8 +105,8 @@
       "description": "Per-user privacy-safe product analytics event.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 128 },
-        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "eventType": {
           "type": "string",
           "enum": ["chat_message", "image_generated", "web_search", "share_link_created", "voice_session", "app_open"]
@@ -87,13 +119,44 @@
       },
       "required": ["id", "ownerId", "eventType", "createdAt"]
     },
+    "StoredFile": {
+      "title": "StoredFile",
+      "description": "Metadata record for each file or image uploaded by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "size": { "type": "integer" },
+        "kind": {
+          "type": "string",
+          "enum": ["image", "pdf", "document", "spreadsheet", "presentation", "text"]
+        },
+        "summary": { "type": "string", "maxLength": 200 },
+        "extractedPreview": { "type": "string", "maxLength": 1000 },
+        "conversationId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": {
+          "type": "string",
+          "enum": ["uploaded", "generated"]
+        },
+        "previewDataUrl": {
+          "type": "string",
+          "maxLength": 300000,
+          "description": "Optional compressed thumbnail data URL for generated or uploaded images."
+        },
+        "uploadedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "mimeType", "size", "kind", "uploadedAtMs", "createdAt"]
+    },
     "SharedChat": {
       "title": "SharedChat",
       "description": "Immutable read-only snapshot of a conversation accessible via an exact unguessable share link. Contains no user PII.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "maxLength": 64 },
-        "ownerId": { "type": "string", "maxLength": 128 },
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "maxLength": 120 },
         "mode": {
           "type": "string",
@@ -107,7 +170,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "Metadata document for a single user conversation shown in the sidebar history.",
+      "description": "Detailed metadata document for a single user conversation shown in the sidebar history.",
       "type": "object",
       "properties": {
         "id": {
@@ -135,7 +198,7 @@
         },
         "isFusion": {
           "type": "boolean",
-          "description": "Whether the conversation uses Mode Fusion."
+          "description": "Whether the conversation uses Mode Fusion / ASTRA."
         },
         "pinned": {
           "type": "boolean",
@@ -144,6 +207,43 @@
         "messageCount": {
           "type": "integer",
           "description": "Number of messages stored in the conversation subcollection."
+        },
+        "attachmentCount": {
+          "type": "integer",
+          "description": "Total number of attached files/images across messages."
+        },
+        "generatedImageCount": {
+          "type": "integer",
+          "description": "Total number of assistant-generated images in the conversation."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Truncated preview of the latest message in the conversation."
+        },
+        "lastAssistantReply": {
+          "type": "string",
+          "maxLength": 4000,
+          "description": "Latest assistant response text stored directly on the conversation document for easy visibility."
+        },
+        "lastMessageRole": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Role of the latest message."
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "tablet", "desktop"],
+          "description": "Coarse device category used."
+        },
+        "locale": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Client locale."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Client millisecond creation timestamp."
         },
         "createdAt": {
           "type": "string",
@@ -160,7 +260,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Individual message inside a user conversation subcollection.",
+      "description": "Detailed individual message inside a user conversation subcollection, including attachments metadata, sources, parallel analyses, and feedback.",
       "type": "object",
       "properties": {
         "id": {
@@ -185,10 +285,30 @@
           "maxLength": 32000,
           "description": "Markdown text body of the message."
         },
+        "modelId": {
+          "type": "string",
+          "enum": ["auto", "gemini", "openai", "anthropic", "gauth", "developer", "creative", "research", "document"],
+          "description": "Engine ID selected for this turn."
+        },
         "resolvedModelName": {
           "type": "string",
           "maxLength": 100,
-          "description": "Optional label of the model that answered."
+          "description": "Optional label of the mode/model that answered."
+        },
+        "providerLabel": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Optional provider label."
+        },
+        "thinkingLevel": {
+          "type": "string",
+          "enum": ["minimal", "low", "medium", "high"],
+          "description": "Reasoning depth level used."
+        },
+        "fallbackNotice": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional fallback note."
         },
         "isError": {
           "type": "boolean",
@@ -198,10 +318,33 @@
           "type": "array",
           "description": "Optional bounded list of web citation objects (max 15)."
         },
+        "attachments": {
+          "type": "array",
+          "description": "Optional bounded list of attachment metadata maps without binary blobs (max 12)."
+        },
+        "fusionColumns": {
+          "type": "array",
+          "description": "Optional bounded list of parallel analysis column results (max 6)."
+        },
+        "feedback": {
+          "type": "string",
+          "enum": ["up", "down", "none"],
+          "description": "Optional user feedback rating on the message."
+        },
         "imageDataUrl": {
           "type": "string",
-          "maxLength": 350000,
-          "description": "Optional base64 data URL of a generated image stored with the message."
+          "maxLength": 750000,
+          "description": "Optional compressed base64 data URL of a generated image stored with the message."
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "tablet", "desktop"],
+          "description": "Coarse device category."
+        },
+        "locale": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Client locale."
         },
         "createdAtMs": {
           "type": "integer",
@@ -225,13 +368,17 @@
       "schema": { "$ref": "#/entities/AnalyticsEvent" },
       "description": "Per-user analytics events strictly isolated to userId."
     },
+    "/users/{userId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/StoredFile" },
+      "description": "Per-user uploaded file metadata records strictly isolated to userId."
+    },
     "/users/{userId}/conversations/{conversationId}": {
       "schema": { "$ref": "#/entities/Conversation" },
-      "description": "Per-user conversation metadata listed in the sidebar history."
+      "description": "Per-user detailed conversation metadata listed in the sidebar history."
     },
     "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Messages belonging strictly to conversationId and owned by userId."
+      "description": "Detailed messages belonging strictly to conversationId and owned by userId."
     },
     "/sharedChats/{shareId}": {
       "schema": { "$ref": "#/entities/SharedChat" },

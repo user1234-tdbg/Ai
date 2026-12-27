@@ -15,10 +15,7 @@ export function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
   if (!geminiClient) {
-    geminiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+    geminiClient = new GoogleGenAI({ apiKey });
   }
   return geminiClient;
 }
@@ -31,7 +28,6 @@ export function getLiveGeminiClient(): GoogleGenAI | null {
     liveGeminiClient = new GoogleGenAI({
       apiKey,
       apiVersion: 'v1beta',
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
   }
   return liveGeminiClient;
@@ -228,6 +224,7 @@ export function buildSystemInstruction(opts: {
     styleDirective,
     'CONVERSATION MEMORY & CONTINUITY (CRITICAL): Read and remember ALL prior messages in the provided conversation context. Never forget earlier questions, exercises, numbers, choices, names, files, or constraints from this chat until the user switches chats. When the user says "continue", "et ensuite ?", "corrige", "suite", or refers to an earlier point, stay strictly grounded in the previous turns.',
     'COMPLETE MULTI-FILE & PHOTO PROCESSING (CRITICAL): Whenever the user sends one or more photos, images, PDFs, or files, inspect and process EVERY SINGLE attached item, page, slide, sheet, question, and exercise completely from start to finish in order. NEVER skip a page, never ignore a second photo, never stop halfway, and never summarize when full resolution is asked. Clearly label each section when multiple files/photos or exercises are present (e.g. "### Photo 1 — ...", "### Exercice 2 — ...").',
+    'IMAGE GENERATION LIMITATIONS (CRITICAL): If the user asks you to generate, draw, paint, photorealistically render, edit, or create an image, logo, poster, portrait, or illustration that is beyond your direct capability or scope in this chat turn (or if you cannot produce the image yourself), politely explain that this visual request exceeds TDBG AI’s direct reach and clearly advise the user to try **TDBG OMNI** (in the **TDBG OMNI** mode) to generate the image.',
     'Use clean ChatGPT-style Markdown formatting (headings, tables, fenced code blocks with language identifiers). ALWAYS put a blank line before AND after every heading (`###`, `####`), horizontal rule (`---`), bullet list (`* ` or `- `), numbered list (`1. `, `2. `), table, and `$$` display equation — NEVER glue headings, bullets, numbers, or `---` directly to prose. For ANY mathematical, physical, or chemical formula or equation, ALWAYS output spotless ChatGPT-style KaTeX LaTeX:\n- Inline expressions: use `$...$` with NO spaces inside delimiters (e.g. `$x^2 \\cos(x)$`, `$]-\\infty ; 1[$`, `$\\vec{F} = m\\vec{a}$`, `$\\ce{H2SO4}$`, `$v = 12\\,\\mathrm{m\\cdot s^{-1}}$`). ALWAYS put a space after closing `$` before the next word or letter.\n- Block equations: place `$$` ALONE on its own line with a blank line BEFORE and AFTER.\n- Use `\\begin{aligned}...\\end{aligned}` inside `$$...$$` for multi-line derivations (NEVER use `\\begin{align}`, `\\begin{align*}`, `\\begin{equation}`, or `\\begin{eqnarray}`).\n- For piecewise functions/systems, ALWAYS balance `\\begin{cases}...\\end{cases}` completely.\n- For variation or sign tables (`\\begin{array}{c|...}...\\end{array}`), put EACH row on its own line, put `\\hline` on its own line with a space after it (e.g. `\\\\\n\\hline\nf\'(x) & ...`), and NEVER glue `\\hline` directly to `f\'(x)` or `&`.\n- Box final answers with `\\boxed{...}` inside `$$...$$`.\n- Write French intervals cleanly (`$]-\\infty ; 1[$`, `$[0 ; +\\infty[$`), vectors with `\\vec{...}`, chemistry with `\\ce{...}` or `\\mathrm{...}`, and SI units with `\\,\\mathrm{...}`.\n- Never drop backslashes before `\\quad`, `\\qquad`, `\\frac`, `\\sqrt`, `\\infty`, `\\vec`, `\\text`, `\\mathrm`, `\\ce`, `\\boxed`, `\\times`, `\\cdot`. Never leave unmatched `$` or `$$`.',
   ];
 

@@ -138,7 +138,7 @@ export function ComposerPlusMenu({
                     <Telescope className="h-[18px] w-[18px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
                     <span>Analyser en profondeur</span>
                   </span>
-                  {deepAnalysis && <Check className="h-4 w-4 shrink-0 text-[#10A37F]" />}
+                  {deepAnalysis && <Check className="h-4 w-4 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />}
                 </button>
               </>
             ) : (
@@ -164,7 +164,7 @@ export function ComposerPlusMenu({
                     <Globe className="h-[18px] w-[18px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
                     <span>Recherche web</span>
                   </span>
-                  {webSearch && <Check className="h-4 w-4 text-[#10A37F]" />}
+                  {webSearch && <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" />}
                 </button>
 
                 <button
@@ -179,7 +179,7 @@ export function ComposerPlusMenu({
                     <Layers className="h-[18px] w-[18px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
                     <span>TDBG OMNI</span>
                   </span>
-                  {activeMode === 'gauth' && <Check className="h-4 w-4 text-[#10A37F]" />}
+                  {activeMode === 'gauth' && <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" />}
                 </button>
 
                 <button
@@ -194,7 +194,7 @@ export function ComposerPlusMenu({
                     <Code2 className="h-[18px] w-[18px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
                     <span>TDBG Code</span>
                   </span>
-                  {activeMode === 'developer' && <Check className="h-4 w-4 text-[#10A37F]" />}
+                  {activeMode === 'developer' && <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" />}
                 </button>
 
                 <button
@@ -209,7 +209,7 @@ export function ComposerPlusMenu({
                     <Sparkles className="h-[18px] w-[18px] shrink-0 text-[#5D5D5D] dark:text-[#B4B4B4]" />
                     <span>TDBG ASTRA.2.0</span>
                   </span>
-                  {activeMode === 'fusion' && <Check className="h-4 w-4 text-[#10A37F]" />}
+                  {activeMode === 'fusion' && <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" />}
                 </button>
               </>
             )}

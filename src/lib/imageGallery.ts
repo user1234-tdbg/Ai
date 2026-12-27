@@ -244,3 +244,64 @@ export async function imageUrlToPngBase64(
   const base64 = dataUrl.split(',')[1] || '';
   return { dataBase64: base64, mimeType: 'image/png' };
 }
+
+/**
+ * Normalizes and compresses a data:image/* URL so it reliably fits inside Firestore
+ * document size caps while preserving crisp visual quality.
+ */
+export async function compressImageForStorage(
+  rawDataUrl: string,
+  maxChars = 650000,
+  initialMaxDim = 1024
+): Promise<string | undefined> {
+  if (typeof rawDataUrl !== 'string') return undefined;
+  const normalized = rawDataUrl
+    .trim()
+    .replace(
+      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);charset=utf-8;base64,/i,
+      'data:image/$1;base64,'
+    );
+  const validPrefix = /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i;
+  if (!validPrefix.test(normalized)) return undefined;
+  if (normalized.length <= maxChars) return normalized;
+  if (/^data:image\/svg\+xml;base64,/i.test(normalized)) {
+    return normalized.length <= maxChars ? normalized : undefined;
+  }
+  if (typeof document === 'undefined') return undefined;
+
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => resolve(null);
+    el.src = normalized;
+  });
+  if (!img || !img.naturalWidth || !img.naturalHeight) return undefined;
+
+  const attempts: Array<{ maxDim: number; quality: number }> = [
+    { maxDim: initialMaxDim, quality: 0.84 },
+    { maxDim: Math.min(initialMaxDim, 896), quality: 0.76 },
+    { maxDim: Math.min(initialMaxDim, 768), quality: 0.68 },
+    { maxDim: Math.min(initialMaxDim, 640), quality: 0.58 },
+    { maxDim: Math.min(initialMaxDim, 512), quality: 0.48 },
+    { maxDim: Math.min(initialMaxDim, 384), quality: 0.42 },
+  ];
+
+  for (const { maxDim, quality } of attempts) {
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+    const width = Math.max(1, Math.round(img.naturalWidth * scale));
+    const height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+    if (jpegUrl.length <= maxChars) return jpegUrl;
+  }
+
+  return undefined;
+}
+

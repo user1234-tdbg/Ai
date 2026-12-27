@@ -77,7 +77,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-black/10 bg-[#0D0D0D] text-[#ECECEC] dark:border-white/10">
+    <div className="my-3 overflow-hidden rounded-xl border border-black/10 bg-[#171717] text-[#ECECEC] dark:border-white/10">
       <div className="flex flex-wrap items-center justify-between gap-2 bg-[#2F2F2F] px-3.5 py-2 text-xs text-[#B4B4B4]">
         <span className="font-mono">{language || 'code'}</span>
         <div className="flex items-center gap-1">
@@ -87,7 +87,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
               onClick={() => setShowPreview((v) => !v)}
               className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs transition-colors whitespace-nowrap shrink-0 ${
                 showPreview
-                  ? 'bg-[#10A37F]/25 text-[#34D399]'
+                  ? 'bg-white/15 text-[#ECECEC]'
                   : 'text-[#ECECEC] hover:bg-white/10'
               }`}
             >
@@ -108,7 +108,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
             onClick={handleCopy}
             className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs text-[#ECECEC] transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? <Check className="h-3.5 w-3.5 text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
             {copied ? 'Copié' : 'Copier'}
           </button>
         </div>
@@ -573,7 +573,7 @@ const MARKDOWN_COMPONENTS: Components = {
         href={safeHref}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-[#10A37F] underline decoration-[#10A37F]/40 underline-offset-2 hover:decoration-[#10A37F]"
+        className="text-[#2E7D6B] underline decoration-[#2E7D6B]/40 underline-offset-2 hover:decoration-[#2E7D6B] dark:text-[#78B8A7] dark:decoration-[#78B8A7]/40 dark:hover:decoration-[#78B8A7]"
       >
         {children}
       </a>

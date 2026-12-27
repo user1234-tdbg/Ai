@@ -19,14 +19,20 @@ import {
 } from './lib/auth.ts';
 import {
   deleteConversationFromCloud,
+  deleteStoredFileFromCloud,
   ensureUserProfile,
   loadConversationMessages,
   loadSharedChat,
+  loadStoredFilesFromCloud,
+  loadUserProfileFromCloud,
   logAnalyticsEvent,
   migrateLocalConversationsToCloud,
   renameConversationInCloud,
   saveConversationToCloud,
+  saveMessageFeedbackInCloud,
+  saveStoredFileToCloud,
   subscribeUserConversations,
+  syncUserPreferencesToCloud,
   togglePinConversationInCloud,
 } from './lib/firestore.ts';
 import {
@@ -78,15 +84,21 @@ export default function App() {
   const [sharedLoading, setSharedLoading] = useState(false);
   const [sharedError, setSharedError] = useState<string | null>(null);
 
-  // Track cloud-synced conversation IDs, loaded messages, and known cloud message IDs per user session
+  // Track cloud-synced conversation IDs, loaded messages, known cloud message IDs, and write queues
   const cloudConvIdsRef = useRef<Set<string>>(new Set());
   const loadedMsgMapRef = useRef<Map<string, ChatMessage[]>>(new Map());
   const syncedMsgIdsRef = useRef<Map<string, Set<string>>>(new Map());
+  const convWriteQueueRef = useRef<Map<string, Promise<void>>>(new Map());
+  const profileReadyRef = useRef<Promise<void>>(Promise.resolve());
   const migratedForUidRef = useRef<string | null>(null);
+  const prefsHydratedForUidRef = useRef<string | null>(null);
+  const skipNextPrefSyncRef = useRef(false);
   const activeUidRef = useRef<string | null>(null);
+  const profileRef = useRef<UserProfile>(profile);
   const conversationsRef = useRef<Conversation[]>(conversations);
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
 
+  profileRef.current = profile;
   conversationsRef.current = conversations;
   activeConversationIdRef.current = activeConversationId;
 
@@ -114,9 +126,14 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Sync dark/light class
+  // Sync dark/light class and browser theme-color
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', profile.theme === 'dark');
+    const isDark = profile.theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', isDark ? '#212121' : '#FFFFFF');
+    }
   }, [profile.theme]);
 
   // Show sidebar automatically for 5 seconds when the app opens, then close it
@@ -205,9 +222,10 @@ export default function App() {
   }, [authReady, googleUser, conversations]);
 
   useEffect(() => {
+    if (!authReady || googleUser) return;
     const t = setTimeout(() => saveStoredFiles(storedFiles), 300);
     return () => clearTimeout(t);
-  }, [storedFiles]);
+  }, [authReady, googleUser, storedFiles]);
 
   // Cloud Firestore real-time sync strictly scoped to the signed-in user account
   const uid = googleUser?.uid ?? null;
@@ -219,30 +237,73 @@ export default function App() {
       cloudConvIdsRef.current.clear();
       loadedMsgMapRef.current.clear();
       syncedMsgIdsRef.current.clear();
+      convWriteQueueRef.current.clear();
+      profileReadyRef.current = Promise.resolve();
       migratedForUidRef.current = null;
+      prefsHydratedForUidRef.current = null;
+      skipNextPrefSyncRef.current = false;
       return;
     }
 
     let cancelled = false;
-    void ensureUserProfile(googleUser).catch(() => {});
+    const readyPromise = ensureUserProfile(googleUser, profileRef.current)
+      .then(async () => {
+        if (cancelled || activeUidRef.current !== uid) return;
+        const cloudPrefs = await loadUserProfileFromCloud(uid).catch(() => null);
+        if (!cancelled && activeUidRef.current === uid && cloudPrefs) {
+          skipNextPrefSyncRef.current = true;
+          setProfile((prev) => ({
+            ...prev,
+            language: cloudPrefs.language ?? prev.language,
+            theme: cloudPrefs.theme ?? prev.theme,
+            customInstructions: cloudPrefs.customInstructions ?? prev.customInstructions,
+            memoryEnabled: cloudPrefs.memoryEnabled ?? prev.memoryEnabled,
+            memoryFacts: cloudPrefs.memoryFacts ?? prev.memoryFacts,
+          }));
+        }
+        prefsHydratedForUidRef.current = uid;
+
+        // Hydrate uploaded file metadata from cloud and migrate any local-only records
+        const localFiles = loadStoredFiles();
+        const cloudFiles = await loadStoredFilesFromCloud(uid).catch(() => []);
+        if (cancelled || activeUidRef.current !== uid) return;
+        const cloudFileIds = new Set(cloudFiles.map((f) => f.id));
+        const localOnly = localFiles.filter((f) => !cloudFileIds.has(f.id));
+        if (localOnly.length > 0) {
+          for (const rec of localOnly) {
+            void saveStoredFileToCloud(uid, rec).catch(() => {});
+          }
+          saveStoredFiles([]);
+        }
+        const mergedFiles = [...localOnly, ...cloudFiles]
+          .sort((a, b) => b.uploadedAt - a.uploadedAt)
+          .slice(0, 100);
+        setStoredFiles(mergedFiles);
+      })
+      .catch(() => {
+        prefsHydratedForUidRef.current = uid;
+      });
+    profileReadyRef.current = readyPromise;
 
     const unsubscribe = subscribeUserConversations(
       uid,
       (cloudItems) => {
         if (cancelled || activeUidRef.current !== uid) return;
 
-        // Track cloud conversation IDs
+        // Track cloud conversation IDs (preserve any in-flight newly created IDs)
         const nextCloudIds = new Set(cloudItems.map((c) => c.id));
         cloudConvIdsRef.current = nextCloudIds;
 
-        // One-time migration of any pre-existing local anonymous chats on first login
+        // One-time migration of all pre-existing local anonymous chats on first login
         if (migratedForUidRef.current !== uid) {
           migratedForUidRef.current = uid;
           const localDrafts = loadConversations();
           if (localDrafts.length > 0) {
-            void migrateLocalConversationsToCloud(uid, localDrafts, nextCloudIds).then(() => {
-              saveConversations([]);
-            });
+            void readyPromise.then(() =>
+              migrateLocalConversationsToCloud(uid, localDrafts, nextCloudIds).then(() => {
+                saveConversations([]);
+              })
+            );
           }
         }
 
@@ -275,6 +336,29 @@ export default function App() {
       unsubscribe();
     };
   }, [authReady, uid, googleUser]);
+
+  // Debounced sync of user preferences, custom instructions, memory facts, and last mode
+  useEffect(() => {
+    if (!uid || prefsHydratedForUidRef.current !== uid) return;
+    if (skipNextPrefSyncRef.current) {
+      skipNextPrefSyncRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (activeUidRef.current === uid) {
+        void syncUserPreferencesToCloud(uid, profile, activeMode);
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    uid,
+    activeMode,
+    profile.language,
+    profile.theme,
+    profile.customInstructions,
+    profile.memoryEnabled,
+    profile.memoryFacts,
+  ]);
 
   // Lazy-load messages for the currently selected cloud conversation
   useEffect(() => {
@@ -348,9 +432,14 @@ export default function App() {
     cloudConvIdsRef.current.clear();
     loadedMsgMapRef.current.clear();
     syncedMsgIdsRef.current.clear();
+    convWriteQueueRef.current.clear();
+    profileReadyRef.current = Promise.resolve();
     migratedForUidRef.current = null;
+    prefsHydratedForUidRef.current = null;
+    skipNextPrefSyncRef.current = false;
     setGoogleUser(null);
     setConversations([]);
+    setStoredFiles([]);
     setActiveConversationId(null);
     setProfile((prev) => ({ ...prev, name: '', email: '', signedIn: false }));
   }, []);
@@ -377,21 +466,67 @@ export default function App() {
 
       const currentUid = activeUidRef.current;
       if (currentUid) {
-        const alreadyInCloud = cloudConvIdsRef.current.has(updated.id);
-        const knownMsgIds = syncedMsgIdsRef.current.get(updated.id) || new Set<string>();
-        cloudConvIdsRef.current.add(updated.id);
-
-        void saveConversationToCloud(currentUid, mergedToSave, alreadyInCloud, knownMsgIds)
-          .then((savedMsgIds) => {
+        const convId = updated.id;
+        const prevChain = convWriteQueueRef.current.get(convId) || Promise.resolve();
+        const nextChain = prevChain
+          .catch(() => {})
+          .then(async () => {
+            if (activeUidRef.current !== currentUid) return;
+            await profileReadyRef.current;
+            if (activeUidRef.current !== currentUid) return;
+            const alreadyInCloud = cloudConvIdsRef.current.has(convId);
+            const knownMsgIds = syncedMsgIdsRef.current.get(convId) || new Set<string>();
+            const savedMsgIds = await saveConversationToCloud(
+              currentUid,
+              mergedToSave,
+              alreadyInCloud,
+              knownMsgIds
+            );
             if (activeUidRef.current === currentUid) {
-              syncedMsgIdsRef.current.set(updated.id, savedMsgIds);
+              cloudConvIdsRef.current.add(convId);
+              syncedMsgIdsRef.current.set(convId, savedMsgIds);
             }
           })
-          .catch(() => {
-            if (!alreadyInCloud) {
-              cloudConvIdsRef.current.delete(updated.id);
-            }
-          });
+          .catch(() => {});
+        convWriteQueueRef.current.set(convId, nextChain);
+      }
+    },
+    []
+  );
+
+  const handleSaveMessageFeedback = useCallback(
+    (convId: string, msgId: string, nextFeedback: 'up' | 'down' | null) => {
+      const normalized = nextFeedback === 'up' || nextFeedback === 'down' ? nextFeedback : undefined;
+      const cached = loadedMsgMapRef.current.get(convId);
+      if (cached) {
+        loadedMsgMapRef.current.set(
+          convId,
+          cached.map((m) => (m.id === msgId ? { ...m, feedback: normalized } : m))
+        );
+      }
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.id === convId
+            ? {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id === msgId ? { ...m, feedback: normalized } : m
+                ),
+              }
+            : c
+        )
+      );
+
+      const currentUid = activeUidRef.current;
+      if (currentUid) {
+        const pending = convWriteQueueRef.current.get(convId) || Promise.resolve();
+        void pending
+          .catch(() => {})
+          .then(() => {
+            if (activeUidRef.current !== currentUid) return;
+            return saveMessageFeedbackInCloud(currentUid, convId, msgId, nextFeedback);
+          })
+          .catch(() => {});
       }
     },
     []
@@ -461,7 +596,25 @@ export default function App() {
   }, []);
 
   const handleRecordFile = useCallback((rec: StoredFileRecord) => {
-    setStoredFiles((prev) => [rec, ...prev.filter((f) => f.id !== rec.id)].slice(0, 40));
+    setStoredFiles((prev) => [rec, ...prev.filter((f) => f.id !== rec.id)].slice(0, 100));
+    const currentUid = activeUidRef.current;
+    if (currentUid) {
+      void profileReadyRef.current
+        .then(() => {
+          if (activeUidRef.current === currentUid) {
+            return saveStoredFileToCloud(currentUid, rec);
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleDeleteStoredFile = useCallback((id: string) => {
+    setStoredFiles((prev) => prev.filter((f) => f.id !== id));
+    const currentUid = activeUidRef.current;
+    if (currentUid) {
+      void deleteStoredFileFromCloud(currentUid, id).catch(() => {});
+    }
   }, []);
 
   const cancelSidebarAutoClose = useCallback(() => {
@@ -500,9 +653,13 @@ export default function App() {
       for (const convId of Array.from(cloudConvIdsRef.current)) {
         void deleteConversationFromCloud(currentUid, convId).catch(() => {});
       }
+      for (const rec of storedFiles) {
+        void deleteStoredFileFromCloud(currentUid, rec.id).catch(() => {});
+      }
       cloudConvIdsRef.current.clear();
       loadedMsgMapRef.current.clear();
       syncedMsgIdsRef.current.clear();
+      convWriteQueueRef.current.clear();
     }
     clearAllLocalData();
     setConversations([]);
@@ -510,7 +667,7 @@ export default function App() {
     setStoredFiles([]);
     setProfile(getDefaultProfile());
     setActiveMode('auto');
-  }, []);
+  }, [storedFiles]);
 
   const handleClearSharedParam = useCallback(() => {
     setSharedIdParam(null);
@@ -600,6 +757,7 @@ export default function App() {
         onOpenMobileSidebar={handleOpenMobileSidebar}
         onNewChat={handleNewAutoChat}
         onSaveConversation={handleSaveConversation}
+        onSaveFeedback={handleSaveMessageFeedback}
         onRecordFile={handleRecordFile}
         googleUser={googleUser}
         onOpenAuth={handleOpenAuth}
@@ -631,7 +789,7 @@ export default function App() {
       {modal === 'library' && (
         <LibraryModal
           storedFiles={storedFiles}
-          onDeleteFile={(id) => setStoredFiles((prev) => prev.filter((f) => f.id !== id))}
+          onDeleteFile={handleDeleteStoredFile}
           onClose={() => setModal('none')}
         />
       )}

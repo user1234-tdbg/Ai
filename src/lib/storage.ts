@@ -127,10 +127,16 @@ export function loadStoredFiles(): StoredFileRecord[] {
 }
 
 export function saveStoredFiles(files: StoredFileRecord[]): void {
+  const sliced = files.slice(0, 40);
   try {
-    localStorage.setItem(KEYS.files, JSON.stringify(files.slice(0, 40)));
+    localStorage.setItem(KEYS.files, JSON.stringify(sliced));
   } catch {
-    // Ignore quota errors
+    try {
+      const lean = sliced.map(({ previewDataUrl: _p, ...rest }) => rest);
+      localStorage.setItem(KEYS.files, JSON.stringify(lean));
+    } catch {
+      // Ignore quota errors
+    }
   }
 }
 

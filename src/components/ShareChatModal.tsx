@@ -82,7 +82,7 @@ export function ShareChatModal({
           <X className="h-4 w-4" />
         </button>
 
-        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#10A37F]/12 text-[#10A37F]">
+        <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
           <Link2 className="h-5 w-5" />
         </div>
 
@@ -122,20 +122,29 @@ export function ShareChatModal({
               onClick={handleCopyConversation}
               className="inline-flex w-full items-center justify-center gap-2 rounded-full border border-black/12 px-5 py-2.5 text-[13.5px] font-medium text-[#0D0D0D] hover:bg-black/5 dark:border-white/15 dark:text-white dark:hover:bg-white/10"
             >
-              {copiedText ? <Check className="h-4 w-4 text-[#10A37F]" /> : <Copy className="h-4 w-4" />}
+              {copiedText ? <Check className="h-4 w-4 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-4 w-4" />}
               {copiedText ? 'Texte copié !' : 'Copier le texte du chat'}
             </button>
           </div>
         ) : shareUrl ? (
           <div className="mt-4 space-y-3">
             <div className="flex items-center gap-2 rounded-2xl border border-black/10 bg-white px-3 py-2 dark:border-white/15 dark:bg-[#212121]">
-              <input
-                type="text"
-                readOnly
-                value={shareUrl}
-                onFocus={(e) => e.currentTarget.select()}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-[#0D0D0D] focus:outline-none dark:text-[#ECECEC]"
-              />
+              <a
+                href={shareUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#0D0D0D] underline decoration-black/25 underline-offset-2 hover:decoration-black dark:text-[#ECECEC] dark:decoration-white/25 dark:hover:decoration-white"
+              >
+                {(() => {
+                  try {
+                    const u = new URL(shareUrl);
+                    const id = u.searchParams.get('share');
+                    return id ? `TDBG-AI.com/?share=${id}` : 'TDBG-AI.com';
+                  } catch {
+                    return 'TDBG-AI.com';
+                  }
+                })()}
+              </a>
               <button
                 type="button"
                 onClick={handleCopyLink}
@@ -169,7 +178,7 @@ export function ShareChatModal({
           <div className="mt-5">
             {loading ? (
               <div className="flex items-center justify-center gap-2 rounded-2xl border border-black/10 bg-[#F7F7F8] px-4 py-3 text-[14px] font-medium text-[#0D0D0D] dark:border-white/10 dark:bg-[#212121] dark:text-[#ECECEC]">
-                <Loader2 className="h-4 w-4 animate-spin text-[#10A37F]" />
+                <Loader2 className="h-4 w-4 animate-spin text-[#5D5D5D] dark:text-[#B4B4B4]" />
                 <span>Création du lien de ce chat…</span>
               </div>
             ) : (

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { COMPARISON_ROWS, PLANS } from '../lib/constants.ts';
 import { formatBytes } from '../lib/files.ts';
+import { downloadImageAsPng } from '../lib/imageGallery.ts';
 import type {
   Conversation,
   StoredFileRecord,
@@ -139,10 +140,34 @@ export function LibraryModal({
   onDeleteFile: (id: string) => void;
   onClose: () => void;
 }) {
+  const [filter, setFilter] = useState<'all' | 'generated' | 'uploaded'>('all');
+  const [previewItem, setPreviewItem] = useState<StoredFileRecord | null>(null);
+
+  const visibleFiles = useMemo(() => {
+    if (filter === 'generated') {
+      return storedFiles.filter((f) => f.source === 'generated');
+    }
+    if (filter === 'uploaded') {
+      return storedFiles.filter((f) => f.source !== 'generated');
+    }
+    return storedFiles;
+  }, [filter, storedFiles]);
+
+  const generatedCount = useMemo(
+    () => storedFiles.filter((f) => f.source === 'generated').length,
+    [storedFiles]
+  );
+
   return (
-    <ModalBackdrop onClose={onClose} maxWidth="max-w-xl">
+    <ModalBackdrop onClose={onClose} maxWidth="max-w-2xl">
       <div className="flex items-center justify-between border-b border-black/8 px-5 py-4 dark:border-white/10">
-        <h2 className="text-base font-semibold">Bibliothèque de fichiers</h2>
+        <div>
+          <h2 className="text-base font-semibold">Bibliothèque &amp; images générées</h2>
+          <p className="text-xs text-[#8E8E8E]">
+            {storedFiles.length} élément{storedFiles.length > 1 ? 's' : ''} enregistré{storedFiles.length > 1 ? 's' : ''}
+            {generatedCount > 0 ? ` · ${generatedCount} image${generatedCount > 1 ? 's' : ''} générée${generatedCount > 1 ? 's' : ''}` : ''}
+          </p>
+        </div>
         <button
           type="button"
           onClick={onClose}
@@ -152,18 +177,65 @@ export function LibraryModal({
         </button>
       </div>
 
-      <div className="max-h-[420px] overflow-y-auto p-4">
-        {storedFiles.length === 0 ? (
+      <div className="flex gap-1.5 border-b border-black/8 px-5 py-2.5 dark:border-white/10">
+        {(
+          [
+            { id: 'all', label: 'Tous' },
+            { id: 'generated', label: 'Images générées' },
+            { id: 'uploaded', label: 'Fichiers importés' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setFilter(tab.id)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              filter === tab.id
+                ? 'bg-[#0D0D0D] text-white dark:bg-[#ECECEC] dark:text-[#212121]'
+                : 'text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="max-h-[440px] overflow-y-auto p-4">
+        {visibleFiles.length === 0 ? (
           <div className="py-12 text-center text-sm text-[#8E8E8E]">
             <ImageIcon className="mx-auto mb-2.5 h-8 w-8 opacity-50" />
-            <p>Les PDF, images, Word, Excel et PowerPoint envoyés dans vos chats apparaîtront ici.</p>
+            <p>
+              {filter === 'generated'
+                ? 'Les images créées par TDBG AI apparaîtront ici automatiquement.'
+                : 'Les PDF, images, Word, Excel et PowerPoint envoyés dans vos chats apparaîtront ici.'}
+            </p>
           </div>
         ) : (
           <ul className="divide-y divide-black/8 dark:divide-white/8">
-            {storedFiles.map((f) => (
+            {visibleFiles.map((f) => (
               <li key={f.id} className="flex items-center justify-between gap-3 py-3">
                 <div className="flex min-w-0 items-center gap-3">
-                  <FileText className="h-4 w-4 shrink-0 text-[#10A37F]" />
+                  {f.previewDataUrl ? (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewItem(f)}
+                      className="h-12 w-12 shrink-0 overflow-hidden rounded-lg border border-black/10 bg-black/5 transition-opacity hover:opacity-85 dark:border-white/10 dark:bg-white/5"
+                    >
+                      <img
+                        src={f.previewDataUrl}
+                        alt={f.name}
+                        className="h-full w-full object-cover"
+                      />
+                    </button>
+                  ) : (
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-black/5 dark:bg-white/8">
+                      {f.kind === 'image' ? (
+                        <ImageIcon className="h-4 w-4 text-[#5D5D5D] dark:text-[#B4B4B4]" />
+                      ) : (
+                        <FileText className="h-4 w-4 text-[#5D5D5D] dark:text-[#B4B4B4]" />
+                      )}
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">{f.name}</p>
                     <p className="text-xs text-[#8E8E8E]">
@@ -172,19 +244,76 @@ export function LibraryModal({
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onDeleteFile(f.id)}
-                  aria-label="Supprimer"
-                  className="rounded-md p-1.5 text-[#8E8E8E] hover:text-red-500"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  {f.previewDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void downloadImageAsPng(f.previewDataUrl!, f.name.replace(/\.[^.]+$/, ''));
+                      }}
+                      aria-label="Télécharger l'image"
+                      className="rounded-md p-1.5 text-[#8E8E8E] hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                    >
+                      <Download className="h-4 w-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onDeleteFile(f.id)}
+                    aria-label="Supprimer"
+                    className="rounded-md p-1.5 text-[#8E8E8E] hover:text-red-500"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>
         )}
       </div>
+
+      {previewItem?.previewDataUrl && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPreviewItem(null)}
+        >
+          <div
+            className="relative max-h-[85vh] max-w-2xl overflow-hidden rounded-2xl bg-[#181818] p-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={previewItem.previewDataUrl}
+              alt={previewItem.name}
+              className="max-h-[72vh] w-auto rounded-xl object-contain"
+            />
+            <div className="mt-2.5 flex items-center justify-between gap-3 px-1">
+              <p className="truncate text-xs text-white/85">{previewItem.name}</p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void downloadImageAsPng(
+                      previewItem.previewDataUrl!,
+                      previewItem.name.replace(/\.[^.]+$/, '')
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#ECECEC] px-3 py-1.5 text-xs font-medium text-[#212121]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Télécharger</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewItem(null)}
+                  className="rounded-lg bg-white/10 p-1.5 text-white hover:bg-white/20"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </ModalBackdrop>
   );
 }
@@ -341,7 +470,7 @@ export function SettingsModal({
                     type="checkbox"
                     checked={profile.memoryEnabled}
                     onChange={(e) => onUpdateProfile({ memoryEnabled: e.target.checked })}
-                    className="h-4 w-4 accent-[#10A37F]"
+                    className="h-4 w-4 accent-[#0D0D0D] dark:accent-[#ECECEC]"
                   />
                 </div>
                 <div className="flex gap-2">
@@ -368,7 +497,7 @@ export function SettingsModal({
                       });
                       setMemDraft('');
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#10A37F] px-2.5 py-1.5 text-xs text-white"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D0D0D] px-2.5 py-1.5 text-xs text-white dark:bg-[#ECECEC] dark:text-[#212121]"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -490,7 +619,7 @@ export function PricingModal({
                 key={plan.id}
                 className={`flex flex-col justify-between rounded-2xl border p-4 ${
                   plan.highlighted
-                    ? 'border-[#10A37F] bg-[#10A37F]/5'
+                    ? 'border-black/25 bg-black/3 dark:border-white/25 dark:bg-white/5'
                     : 'border-black/10 dark:border-white/10'
                 }`}
               >
@@ -504,7 +633,7 @@ export function PricingModal({
                   <ul className="mt-4 space-y-2 text-xs text-[#3D3D3D] dark:text-[#ECECEC]/85">
                     {plan.features.map((f) => (
                       <li key={f} className="flex items-start gap-1.5">
-                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#10A37F]" />
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
                         <span>{f}</span>
                       </li>
                     ))}
@@ -518,8 +647,8 @@ export function PricingModal({
                     active
                       ? 'border border-black/15 text-[#8E8E8E] dark:border-white/15'
                       : plan.highlighted
-                      ? 'bg-[#10A37F] text-white hover:bg-[#0E8F6F]'
-                      : 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
+                      ? 'bg-[#0D0D0D] text-white hover:opacity-90 dark:bg-[#ECECEC] dark:text-[#212121]'
+                      : 'bg-[#0D0D0D] text-white dark:bg-[#ECECEC] dark:text-[#212121]'
                   }`}
                 >
                   {active ? 'Plan actuel' : `Choisir ${plan.name}`}

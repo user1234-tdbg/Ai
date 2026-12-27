@@ -23,7 +23,8 @@ interface AboutTdbgGroupViewProps {
   onStartChat: () => void;
 }
 
-const APP_PUBLIC_URL = 'https://ais-pre-qngm24veu7dldhep5c3e6i-944423250438.europe-west2.run.app';
+const APP_DISPLAY_DOMAIN = 'TDBG-AI.com';
+const APP_PUBLIC_URL = typeof window !== 'undefined' ? window.location.origin : '';
 const WHATSAPP_DISPLAY = '+226 05 99 14 88';
 const WHATSAPP_URL = 'https://wa.me/22605991488';
 
@@ -90,16 +91,6 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
 
   return (
     <div className="relative flex-1 overflow-y-auto px-4 pb-16 pt-6 sm:px-6">
-      {/* Subtle animated ambient glows */}
-      <div
-        aria-hidden="true"
-        className="tdbg-ambient-orb pointer-events-none fixed left-[15%] top-[18%] h-72 w-72 rounded-full bg-emerald-500/10 blur-3xl dark:bg-emerald-500/12"
-      />
-      <div
-        aria-hidden="true"
-        className="tdbg-ambient-orb-alt pointer-events-none fixed bottom-[12%] right-[10%] h-80 w-80 rounded-full bg-sky-500/10 blur-3xl dark:bg-sky-500/12"
-      />
-
       <div className="relative mx-auto max-w-[768px] space-y-8">
         {/* Hero with animated TDBG alpha */}
         <section className="relative overflow-hidden rounded-3xl border border-black/10 bg-[#020806] text-white shadow-xl dark:border-white/10">
@@ -113,7 +104,7 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
             <TdbgCompanion size="md" labelText="TDBG alpha" />
           </div>
           <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8">
-            <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#38BDF8]">
+            <p className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#B4B4B4]">
               À propos de TDBG GROUP
             </p>
             <h1 className="mt-1.5 text-[28px] font-semibold leading-tight tracking-[-0.02em] sm:text-[34px]">
@@ -126,13 +117,13 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
         </section>
 
         {/* Founder Attribution Card */}
-        <section className="relative overflow-hidden rounded-3xl border border-emerald-500/25 bg-gradient-to-br from-emerald-500/10 via-sky-500/8 to-amber-500/10 p-6 dark:border-emerald-400/25 dark:from-emerald-500/14 dark:via-sky-500/10 dark:to-amber-500/12">
+        <section className="relative overflow-hidden rounded-3xl border border-black/10 bg-[#F9F9F9] p-6 dark:border-white/10 dark:bg-[#262626]">
           <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
             <div className="shrink-0">
               <TdbgCompanion active size="md" labelText="Fondation" />
             </div>
             <div className="space-y-2.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-white/80 px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wide text-emerald-700 dark:bg-white/10 dark:text-emerald-300">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-black/6 px-3 py-1 text-[11.5px] font-semibold uppercase tracking-wide text-[#5D5D5D] dark:bg-white/10 dark:text-[#D4D4D4]">
                 <Award className="h-3.5 w-3.5" />
                 Fondation &amp; Origine
               </div>
@@ -186,7 +177,7 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
               return (
                 <div
                   key={item.title}
-                  className="group rounded-2xl border border-black/10 bg-[#F9F9F9]/90 p-4 transition-all hover:-translate-y-0.5 hover:border-emerald-500/35 hover:shadow-md dark:border-white/10 dark:bg-[#171717]/90"
+                  className="group rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 transition-colors hover:bg-[#F2F2F2] dark:border-white/10 dark:bg-[#262626] dark:hover:bg-[#2E2E2E]"
                 >
                   <div className="mb-2.5 flex h-9 w-9 items-center justify-center rounded-xl bg-[#0D0D0D] text-white transition-transform group-hover:scale-105 dark:bg-white dark:text-[#0D0D0D]">
                     <Icon className="h-[18px] w-[18px]" />
@@ -204,9 +195,9 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
         </section>
 
         {/* Confidentiality & Contact Foundation */}
-        <section className="rounded-2xl border border-black/10 bg-[#F9F9F9]/90 p-5 dark:border-white/10 dark:bg-[#171717]/90">
+        <section className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-5 dark:border-white/10 dark:bg-[#262626]">
           <div className="flex items-start gap-3">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div className="space-y-1.5">
@@ -235,7 +226,7 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
                   onClick={handleCopyWhatsApp}
                   className="inline-flex items-center gap-1.5 rounded-full border border-black/15 px-3.5 py-2 text-[12.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/15 dark:text-[#ECECEC] dark:hover:bg-white/10"
                 >
-                  {copiedWa ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedWa ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                   <span>{copiedWa ? 'Numéro copié' : 'Copier le numéro'}</span>
                 </button>
               </div>
@@ -244,41 +235,43 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
         </section>
 
         {/* Direct Access URL */}
-        <section className="rounded-2xl border border-black/10 bg-[#F9F9F9]/90 p-5 dark:border-white/10 dark:bg-[#171717]/90">
-          <h2 className="text-[16px] font-semibold text-[#0D0D0D] dark:text-[#ECECEC]">
-            Accéder à TDBG AI depuis n’importe quel navigateur
-          </h2>
-          <p className="mt-1 text-[14px] text-[#5D5D5D] dark:text-[#B4B4B4]">
-            Copiez ou ouvrez directement l’adresse officielle ci-dessous :
-          </p>
-          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#212121]">
-            <a
-              href={APP_PUBLIC_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-[#0D0D0D] underline decoration-black/25 underline-offset-2 hover:decoration-black dark:text-[#ECECEC] dark:decoration-white/25 dark:hover:decoration-white"
-            >
-              {APP_PUBLIC_URL}
-            </a>
-            <button
-              type="button"
-              onClick={handleCopyUrl}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#0D0D0D] px-3 py-1.5 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#0D0D0D]"
-            >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              <span>{copied ? 'Copié' : 'Copier'}</span>
-            </button>
-            <a
-              href={APP_PUBLIC_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/15 px-3 py-1.5 text-[12.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/15 dark:text-[#ECECEC] dark:hover:bg-white/10"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              <span>Ouvrir</span>
-            </a>
-          </div>
-        </section>
+        {APP_PUBLIC_URL && (
+          <section className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-5 dark:border-white/10 dark:bg-[#262626]">
+            <h2 className="text-[16px] font-semibold text-[#0D0D0D] dark:text-[#ECECEC]">
+              Accéder à TDBG AI depuis n’importe quel navigateur
+            </h2>
+            <p className="mt-1 text-[14px] text-[#5D5D5D] dark:text-[#B4B4B4]">
+              Copiez ou ouvrez directement l’adresse officielle ci-dessous :
+            </p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#212121]">
+              <a
+                href={APP_PUBLIC_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-[#0D0D0D] underline decoration-black/25 underline-offset-2 hover:decoration-black dark:text-[#ECECEC] dark:decoration-white/25 dark:hover:decoration-white"
+              >
+                {APP_DISPLAY_DOMAIN}
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyUrl}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#0D0D0D] px-3 py-1.5 text-[12.5px] font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#0D0D0D]"
+              >
+                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <span>{copied ? 'Copié' : 'Copier'}</span>
+              </button>
+              <a
+                href={APP_PUBLIC_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-black/15 px-3 py-1.5 text-[12.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/15 dark:text-[#ECECEC] dark:hover:bg-white/10"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Ouvrir</span>
+              </a>
+            </div>
+          </section>
+        )}
 
         {/* CTA */}
         <div className="flex justify-center pt-2">

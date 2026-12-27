@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
-import { imageUrlToPngBase64 } from '../lib/imageGallery.ts';
+import { compressImageForStorage, imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
 import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
 import { speakFullText, stopSpeaking } from '../lib/ttsPlayer.ts';
@@ -335,6 +335,8 @@ export const GauthFusionView = memo(function GauthFusionView({
               size: att.size,
               kind: att.kind,
               summary: att.summary,
+              extractedPreview: att.extractedText?.slice(0, 1000),
+              conversationId: convId || conversation?.id,
               uploadedAt: Date.now(),
             });
           } else {
@@ -538,6 +540,7 @@ export const GauthFusionView = memo(function GauthFusionView({
         role: 'assistant',
         content: errText || fullText || 'Résolution interrompue.',
         createdAt: Date.now(),
+        modelId: 'gauth',
         resolvedModelName: 'TDBG ASTRA.2.0',
         imageDataUrl: generatedImageUrl,
         isError: Boolean(errText),
@@ -563,6 +566,31 @@ export const GauthFusionView = memo(function GauthFusionView({
         isFusion: true,
         messages: finalList,
       });
+
+      if (generatedImageUrl) {
+        const imgUrlCopy = generatedImageUrl;
+        const imgId = `img_${astMsg.id}`;
+        const approxBytes = Math.round((imgUrlCopy.length * 3) / 4);
+        const imgLabel = (userContent || 'Schéma ASTRA 2.0').replace(/\s+/g, ' ').trim().slice(0, 60);
+        void compressImageForStorage(imgUrlCopy, 260000, 560).then((thumb) => {
+          onRecordFile({
+            id: imgId,
+            name: `${imgLabel || 'Image générée'}.jpg`.slice(0, 120),
+            mimeType: imgUrlCopy.startsWith('data:image/svg')
+              ? 'image/svg+xml'
+              : imgUrlCopy.startsWith('data:image/png')
+              ? 'image/png'
+              : 'image/jpeg',
+            size: approxBytes,
+            kind: 'image',
+            source: 'generated',
+            summary: 'Image générée · TDBG ASTRA.2.0',
+            conversationId: activeConvId,
+            previewDataUrl: thumb,
+            uploadedAt: Date.now(),
+          });
+        });
+      }
     }
   };
 
@@ -727,7 +755,7 @@ export const GauthFusionView = memo(function GauthFusionView({
             </p>
           </div>
 
-          <div className="inline-flex self-start rounded-full border border-black/10 bg-[#F4F4F4] p-1 dark:border-white/10 dark:bg-[#171717]">
+          <div className="inline-flex self-start rounded-full border border-black/10 bg-[#F4F4F4] p-1 dark:border-white/10 dark:bg-[#2F2F2F]">
             {[
               { id: 'solve' as const, label: 'Résoudre', icon: Sparkles },
               { id: 'quiz' as const, label: 'Quiz', icon: HelpCircle },
@@ -764,7 +792,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                 onClick={() => setSubject(s)}
                 className={`rounded-full px-3 py-1 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                   subject === s
-                    ? 'bg-[#10A37F]/18 text-[#10A37F] ring-1 ring-[#10A37F]/40'
+                    ? 'bg-black/8 text-[#0D0D0D] ring-1 ring-black/15 dark:bg-white/12 dark:text-[#ECECEC] dark:ring-white/20'
                     : 'border border-black/10 text-[#5D5D5D] hover:bg-black/5 dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-[#303030]'
                 }`}
               >
@@ -845,8 +873,8 @@ export const GauthFusionView = memo(function GauthFusionView({
                   }}
                   className={`rounded-3xl border-2 border-dashed p-6 text-center transition-colors ${
                     dragging
-                      ? 'border-[#10A37F] bg-[#10A37F]/8'
-                      : 'border-black/12 bg-[#F9F9F9] dark:border-white/12 dark:bg-[#171717]'
+                      ? 'border-black/35 bg-black/5 dark:border-white/35 dark:bg-white/6'
+                      : 'border-black/12 bg-[#F9F9F9] dark:border-white/12 dark:bg-[#262626]'
                   }`}
                 >
 
@@ -878,7 +906,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                               key={att.id}
                               className="flex max-w-[240px] items-center gap-2.5 rounded-2xl border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#303030]"
                             >
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#10A37F]/15 text-[#10A37F]">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
                                 <BookOpen className="h-4 w-4" />
                               </div>
                               <div className="min-w-0 flex-1">
@@ -916,7 +944,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                     </div>
                   ) : (
                     <>
-                      <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#10A37F]/15 text-[#10A37F]">
+                      <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
                         {uploading ? (
                           <Loader2 className="h-6 w-6 animate-spin" />
                         ) : (
@@ -985,7 +1013,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         <button
                           type="button"
                           onClick={() => setDeepAnalysis(false)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#38BDF8]/15 px-3 text-[12.5px] font-medium text-[#0284C7] hover:bg-[#38BDF8]/25 dark:bg-[#38BDF8]/20 dark:text-[#7DD3FC] whitespace-nowrap"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-black/8 px-3 text-[12.5px] font-medium text-[#0D0D0D] hover:bg-black/12 dark:bg-white/12 dark:text-[#ECECEC] dark:hover:bg-white/18 whitespace-nowrap"
                         >
                           <Telescope className="h-3.5 w-3.5" />
                           <span>Analyse approfondie</span>
@@ -997,7 +1025,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         onClick={() => setWebSearch((v) => !v)}
                         className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium transition-colors whitespace-nowrap ${
                           webSearch
-                            ? 'bg-[#10A37F]/18 text-[#10A37F]'
+                            ? 'bg-black/8 text-[#0D0D0D] dark:bg-white/14 dark:text-[#ECECEC]'
                             : 'text-[#5D5D5D] hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-white/10 dark:hover:text-white'
                         }`}
                       >
@@ -1009,7 +1037,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                       type="button"
                       onClick={() => runSolve()}
                       disabled={solving || uploading || (!prompt.trim() && attachments.length === 0)}
-                      className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#10A37F] px-5 py-2 text-[13.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex shrink-0 items-center gap-2 rounded-full bg-[#0D0D0D] px-5 py-2 text-[13.5px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
                     >
                       <Sparkles className="h-4 w-4" />
                       Résoudre
@@ -1036,7 +1064,7 @@ export const GauthFusionView = memo(function GauthFusionView({
             ) : (
               /* Structured ASTRA.2.0 Solution Card + Follow-up Thread */
               <div className="space-y-4">
-                <div className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#171717]">
+                <div className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#262626]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-start gap-3">
                       {solvedImagePreviews.length > 0 && (
@@ -1052,7 +1080,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         </div>
                       )}
                       <div className="min-w-0 flex-1">
-                        <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#10A37F]">
+                        <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#8E8E8E]">
                           {subject} · {level}
                         </p>
                         {editingTarget?.kind === 'main' ? (
@@ -1080,7 +1108,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                   setEditingTarget(null);
                                   void runSolve(nextText, false);
                                 }}
-                                className="rounded-full bg-[#10A37F] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                                className="rounded-full bg-[#0D0D0D] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
                               >
                                 Résoudre
                               </button>
@@ -1112,7 +1140,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         onClick={() => handleCopyPrompt('astra_main', solvedPrompt)}
                         className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                       >
-                        {copiedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                         <span>{copiedKey === 'astra_main' ? 'Copié' : 'Copier'}</span>
                       </button>
                       <button
@@ -1139,7 +1167,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         onClick={() => handleSharePrompt('astra_main', solvedPrompt)}
                         className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                       >
-                        {sharedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                        {sharedKey === 'astra_main' ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Share2 className="h-3.5 w-3.5" />}
                         <span>{sharedKey === 'astra_main' ? 'Partagé' : 'Partager'}</span>
                       </button>
                     </div>
@@ -1187,7 +1215,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                               title={speakingKey === 'astra_main_ans' ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
                               aria-label={speakingKey === 'astra_main_ans' ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
                               className={`rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white ${
-                                speakingKey === 'astra_main_ans' ? 'text-[#10A37F]' : ''
+                                speakingKey === 'astra_main_ans' ? 'text-[#0D0D0D] dark:text-[#ECECEC]' : ''
                               }`}
                             >
                               {speakingKey === 'astra_main_ans' ? (
@@ -1202,7 +1230,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                               title="Copier"
                               className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                             >
-                              {copiedKey === 'astra_main_ans' ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                              {copiedKey === 'astra_main_ans' ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                             </button>
                           </div>
                         </div>
@@ -1249,7 +1277,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                     setEditingTarget(null);
                                     void runSolve(nextText, true, messages.slice(0, fullIdx));
                                   }}
-                                  className="rounded-full bg-[#10A37F] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40"
+                                  className="rounded-full bg-[#0D0D0D] px-3.5 py-1 text-xs font-medium text-white disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
                                 >
                                   Envoyer
                                 </button>
@@ -1273,7 +1301,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                           key={att.id}
                                           className="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] dark:border-white/10 dark:bg-[#222] dark:text-[#DDD]"
                                         >
-                                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#10A37F]" />
+                                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
                                           <span className="truncate">{att.name}</span>
                                         </span>
                                       )
@@ -1296,7 +1324,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                   aria-label="Copier"
                                   className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                                 >
-                                  {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                                  {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                                   <span className="hidden sm:inline">{copiedKey === m.id ? 'Copié' : 'Copier'}</span>
                                 </button>
                                 <button
@@ -1326,7 +1354,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                   aria-label="Partager"
                                   className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                                 >
-                                  {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                                  {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Share2 className="h-3.5 w-3.5" />}
                                   <span className="hidden sm:inline">{sharedKey === m.id ? 'Partagé' : 'Partager'}</span>
                                 </button>
                               </div>
@@ -1376,7 +1404,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                 title={speakingKey === m.id ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
                                 aria-label={speakingKey === m.id ? 'Arrêter la lecture' : 'Écouter toute la réponse'}
                                 className={`rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white ${
-                                  speakingKey === m.id ? 'text-[#10A37F]' : ''
+                                  speakingKey === m.id ? 'text-[#0D0D0D] dark:text-[#ECECEC]' : ''
                                 }`}
                               >
                                 {speakingKey === m.id ? (
@@ -1391,7 +1419,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                 title="Copier"
                                 className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                               >
-                                {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Copy className="h-3.5 w-3.5" />}
+                                {copiedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Copy className="h-3.5 w-3.5" />}
                               </button>
                               <button
                                 type="button"
@@ -1399,7 +1427,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                 title="Partager"
                                 className="rounded-lg p-1 hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
                               >
-                                {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#10A37F]" /> : <Share2 className="h-3.5 w-3.5" />}
+                                {sharedKey === m.id ? <Check className="h-3.5 w-3.5 text-[#0D0D0D] dark:text-[#ECECEC]" /> : <Share2 className="h-3.5 w-3.5" />}
                               </button>
                             </div>
                           </div>
@@ -1415,7 +1443,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                           </>
                         ) : (
                           <div className="flex items-center gap-2 text-sm text-[#8E8E8E]">
-                            <Loader2 className="h-4 w-4 animate-spin text-[#10A37F]" />
+                            <Loader2 className="h-4 w-4 animate-spin text-[#5D5D5D] dark:text-[#B4B4B4]" />
                             Rédaction de la réponse…
                           </div>
                         )}
@@ -1449,7 +1477,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         <button
                           type="button"
                           onClick={() => setDeepAnalysis(false)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#38BDF8]/15 px-2.5 py-1 text-xs font-medium text-[#0284C7] dark:bg-[#38BDF8]/20 dark:text-[#7DD3FC]"
+                          className="inline-flex items-center gap-1 rounded-full bg-black/8 px-2.5 py-1 text-xs font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
                         >
                           <Telescope className="h-3 w-3" />
                           Analyse approfondie
@@ -1460,7 +1488,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         <button
                           type="button"
                           onClick={() => setWebSearch(false)}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#10A37F]/18 px-2.5 py-1 text-xs font-medium text-[#10A37F]"
+                          className="inline-flex items-center gap-1 rounded-full bg-black/8 px-2.5 py-1 text-xs font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
                         >
                           <Globe className="h-3 w-3" />
                           Recherche web
@@ -1499,7 +1527,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                       type="button"
                       disabled={solving || uploading || (!followUp.trim() && attachments.length === 0)}
                       onClick={() => runSolve(followUp || 'Analyse intégralement ces pièces jointes.', true)}
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10A37F] text-white disabled:opacity-40"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#0D0D0D] text-white disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
                       aria-label="Envoyer la question"
                     >
                       <Send className="h-3.5 w-3.5" />
@@ -1526,7 +1554,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                 type="button"
                 onClick={generateQuiz}
                 disabled={quizLoading || !quizTopic.trim()}
-                className="inline-flex items-center justify-center gap-2 rounded-full bg-[#10A37F] px-5 py-2.5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-[#0D0D0D] px-5 py-2.5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121] whitespace-nowrap"
               >
                 {quizLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
                 Générer un quiz
@@ -1536,7 +1564,7 @@ export const GauthFusionView = memo(function GauthFusionView({
             {quizError && <p className="text-sm text-red-500">{quizError}</p>}
 
             {quizData && currentQuestion && !quizComplete && (
-              <div className="rounded-3xl border border-black/10 bg-[#F9F9F9] p-5 dark:border-white/10 dark:bg-[#171717]">
+              <div className="rounded-3xl border border-black/10 bg-[#F9F9F9] p-5 dark:border-white/10 dark:bg-[#262626]">
                 <div className="mb-3 flex items-center justify-between text-xs text-[#8E8E8E]">
                   <span>{quizData.title}</span>
                   <span>
@@ -1562,16 +1590,16 @@ export const GauthFusionView = memo(function GauthFusionView({
                         }
                         className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left text-[14px] transition-colors ${
                           !isAnswered
-                            ? 'border-black/10 bg-white hover:border-[#10A37F] dark:border-white/10 dark:bg-[#303030]'
+                            ? 'border-black/10 bg-white hover:border-black/30 dark:border-white/10 dark:bg-[#303030] dark:hover:border-white/30'
                             : isCorrect
-                            ? 'border-[#10A37F] bg-[#10A37F]/15 text-[#0D0D0D] dark:text-white'
+                            ? 'border-[#2E7D6B]/60 bg-[#2E7D6B]/10 text-[#0D0D0D] dark:border-[#78B8A7]/50 dark:bg-[#78B8A7]/15 dark:text-[#ECECEC]'
                             : isPicked
                             ? 'border-red-500/60 bg-red-500/12 text-red-700 dark:text-red-300'
                             : 'border-black/8 opacity-60 dark:border-white/8'
                         }`}
                       >
                         <span><MathText text={opt} /></span>
-                        {isAnswered && isCorrect && <CheckCircle2 className="h-4 w-4 text-[#10A37F]" />}
+                        {isAnswered && isCorrect && <CheckCircle2 className="h-4 w-4 text-[#2E7D6B] dark:text-[#78B8A7]" />}
                         {isAnswered && isPicked && !isCorrect && <XCircle className="h-4 w-4 text-red-500" />}
                       </button>
                     );
@@ -1579,8 +1607,8 @@ export const GauthFusionView = memo(function GauthFusionView({
                 </div>
 
                 {quizAnswers[currentQuestion.id] !== undefined && (
-                  <div className="mt-4 rounded-2xl bg-white p-4 text-[13.5px] dark:bg-[#2A2A2A]">
-                    <p className="font-medium text-[#10A37F]">Explication</p>
+                  <div className="mt-4 rounded-2xl bg-white p-4 text-[13.5px] dark:bg-[#303030]">
+                    <p className="font-medium text-[#2E7D6B] dark:text-[#78B8A7]">Explication</p>
                     <p className="mt-1 text-[#3D3D3D] dark:text-[#D4D4D4]">
                       <MathText text={currentQuestion.explanation} />
                     </p>
@@ -1611,9 +1639,9 @@ export const GauthFusionView = memo(function GauthFusionView({
             )}
 
             {quizData && quizComplete && (
-              <div className="rounded-3xl border border-black/10 bg-[#F9F9F9] p-6 text-center dark:border-white/10 dark:bg-[#171717]">
+              <div className="rounded-3xl border border-black/10 bg-[#F9F9F9] p-6 text-center dark:border-white/10 dark:bg-[#262626]">
                 <p className="text-sm text-[#8E8E8E]">{quizData.title}</p>
-                <p className="mt-2 text-3xl font-bold text-[#10A37F]">
+                <p className="mt-2 text-3xl font-bold text-[#0D0D0D] dark:text-[#ECECEC]">
                   {quizScore} / {quizData.questions.length}
                 </p>
                 <button
@@ -1647,7 +1675,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                 type="button"
                 onClick={generateFlashcards}
                 disabled={cardsLoading || !cardsTopic.trim()}
-                className="inline-flex items-center justify-center gap-2 rounded-full bg-[#10A37F] px-5 py-2.5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 rounded-full bg-[#0D0D0D] px-5 py-2.5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121] whitespace-nowrap"
               >
                 {cardsLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Layers className="h-4 w-4" />}
                 Créer des fiches
@@ -1661,9 +1689,9 @@ export const GauthFusionView = memo(function GauthFusionView({
                 <button
                   type="button"
                   onClick={() => setCardFlipped((f) => !f)}
-                  className="flex min-h-[220px] w-full flex-col items-center justify-center rounded-3xl border border-black/10 bg-[#F9F9F9] p-8 text-center transition-all hover:border-[#10A37F]/60 dark:border-white/10 dark:bg-[#171717]"
+                  className="flex min-h-[220px] w-full flex-col items-center justify-center rounded-3xl border border-black/10 bg-[#F9F9F9] p-8 text-center transition-colors hover:bg-[#F2F2F2] dark:border-white/10 dark:bg-[#262626] dark:hover:bg-[#2E2E2E]"
                 >
-                  <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#10A37F]">
+                  <p className="mb-2 text-[11px] font-medium uppercase tracking-wider text-[#8E8E8E]">
                     {cardFlipped ? 'Réponse' : 'Question'} · {cardIndex + 1}/{cardsData.cards.length}
                   </p>
                   <p className="max-w-lg text-[18px] font-medium leading-relaxed text-[#0D0D0D] dark:text-[#ECECEC]">
@@ -1676,7 +1704,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                     />
                   </p>
                   {cardFlipped && cardsData.cards[cardIndex].keyFormula && (
-                    <p className="mt-3 rounded-xl bg-black/5 px-3 py-1.5 text-sm text-[#10A37F] dark:bg-white/8">
+                    <p className="mt-3 rounded-xl bg-black/5 px-3 py-1.5 text-sm text-[#0D0D0D] dark:bg-white/8 dark:text-[#ECECEC]">
                       <FormulaText formula={cardsData.cards[cardIndex].keyFormula} />
                     </p>
                   )}

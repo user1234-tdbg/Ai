@@ -204,7 +204,7 @@ export function LiveVoiceModal({
       {/* Minimal ChatGPT-style top bar */}
       <div className="flex h-16 shrink-0 items-center justify-between px-5 md:px-7">
         <div className="flex items-center gap-2">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#10A37F] animate-pulse" />
+          <span className="h-2 w-2 rounded-full bg-[#8E8E8E] animate-pulse" />
           <span className="text-[15px] font-semibold tracking-tight">TDBG AI Live</span>
         </div>
 
@@ -254,7 +254,7 @@ export function LiveVoiceModal({
                         <p className="text-[11px] text-[#8E8E8E]">{v.desc}</p>
                       </div>
                       {voiceName === v.id && (
-                        <Check className="h-4 w-4 shrink-0 text-[#10A37F]" />
+                        <Check className="h-4 w-4 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
                       )}
                     </button>
                   ))}

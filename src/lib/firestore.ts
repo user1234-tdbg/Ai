@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -16,11 +17,24 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type DocumentReference,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { auth, type GoogleAccountInfo } from './auth.ts';
-import type { ChatMessage, CitationSource, Conversation, ModelEngineId } from '../types/tdbg.ts';
+import { compressImageForStorage } from './imageGallery.ts';
+import type {
+  Attachment,
+  ChatMessage,
+  CitationSource,
+  Conversation,
+  FusionColumnResult,
+  MemoryFact,
+  ModelEngineId,
+  StoredFileRecord,
+  ThinkingLevel,
+  UserProfile,
+} from '../types/tdbg.ts';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 // Pass explicit firestoreDatabaseId provisioned for this applet.
@@ -102,9 +116,28 @@ const VALID_MODES = new Set<ModelEngineId>([
   'document',
 ]);
 
+const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['minimal', 'low', 'medium', 'high']);
+
+const VALID_FILE_KINDS = new Set<Attachment['kind']>([
+  'image',
+  'pdf',
+  'document',
+  'spreadsheet',
+  'presentation',
+  'text',
+]);
+
+const MAX_TIMESTAMP_MS = 4102444800000;
+const MAX_BATCH_OPS = 400;
+
 function sanitizeId(raw: string, fallbackPrefix: string): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  const cleaned = String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
   return cleaned.length > 0 ? cleaned : `${fallbackPrefix}_${Date.now()}`;
+}
+
+function clampTimestampMs(value: number): number {
+  const raw = Number.isFinite(value) ? Math.floor(value) : Date.now();
+  return Math.max(0, Math.min(MAX_TIMESTAMP_MS, raw));
 }
 
 function toMillis(val: unknown): number {
@@ -125,43 +158,116 @@ function sanitizeSources(sources?: CitationSource[]): Array<{ url: string; title
     );
 }
 
-function buildMessageDocPayload(uid: string, msg: ChatMessage): Record<string, unknown> {
-  const msgId = sanitizeId(msg.id, 'm');
-  const createdAtMs = Math.max(
-    0,
-    Math.min(4102444800000, Math.floor(Number.isFinite(msg.createdAt) ? msg.createdAt : Date.now()))
-  );
-  const payload: Record<string, unknown> = {
-    id: msgId,
-    ownerId: uid,
-    role: msg.role === 'assistant' ? 'assistant' : 'user',
-    content: String(msg.content || '').slice(0, 32000),
-    createdAtMs,
-    createdAt: serverTimestamp(),
-  };
-  if (typeof msg.resolvedModelName === 'string' && msg.resolvedModelName.trim()) {
-    payload.resolvedModelName = msg.resolvedModelName.trim().slice(0, 100);
+/**
+ * Strip binary blobs (`dataBase64`, `previewUrl`) before saving attachment metadata to Firestore.
+ */
+function sanitizeAttachments(
+  attachments?: Omit<Attachment, 'dataBase64'>[]
+): Array<Record<string, unknown>> {
+  if (!Array.isArray(attachments)) return [];
+  return attachments
+    .filter((att) => att && typeof att.name === 'string' && att.name.trim().length > 0)
+    .slice(0, 12)
+    .map((att, idx) => {
+      const kind: Attachment['kind'] = VALID_FILE_KINDS.has(att.kind) ? att.kind : 'document';
+      const entry: Record<string, unknown> = {
+        id: sanitizeId(att.id || `att_${idx}`, 'att'),
+        name: att.name.trim().slice(0, 240),
+        mimeType: String(att.mimeType || 'application/octet-stream').slice(0, 120),
+        size: Math.max(0, Math.min(104857600, Math.floor(Number.isFinite(att.size) ? att.size : 0))),
+        kind,
+      };
+      if (typeof att.summary === 'string' && att.summary.trim()) {
+        entry.summary = att.summary.trim().slice(0, 200);
+      }
+      if (typeof att.extractedText === 'string' && att.extractedText.trim()) {
+        entry.extractedText = att.extractedText.trim().slice(0, 2000);
+      }
+      return entry;
+    });
+}
+
+function hydrateAttachments(raw: unknown): Omit<Attachment, 'dataBase64'>[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: Omit<Attachment, 'dataBase64'>[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+    if (!name) continue;
+    const kindRaw = typeof obj.kind === 'string' ? (obj.kind as Attachment['kind']) : 'document';
+    items.push({
+      id: typeof obj.id === 'string' && obj.id ? obj.id : `att_${items.length}`,
+      name,
+      mimeType: typeof obj.mimeType === 'string' ? obj.mimeType : 'application/octet-stream',
+      size: typeof obj.size === 'number' && Number.isFinite(obj.size) ? obj.size : 0,
+      kind: VALID_FILE_KINDS.has(kindRaw) ? kindRaw : 'document',
+      summary: typeof obj.summary === 'string' ? obj.summary : undefined,
+      extractedText: typeof obj.extractedText === 'string' ? obj.extractedText : undefined,
+    });
   }
-  if (typeof msg.isError === 'boolean') {
-    payload.isError = msg.isError;
+  return items.length > 0 ? items : undefined;
+}
+
+function sanitizeFusionColumns(columns?: FusionColumnResult[]): Array<Record<string, unknown>> {
+  if (!Array.isArray(columns)) return [];
+  return columns
+    .filter((col) => col && typeof col.content === 'string')
+    .slice(0, 6)
+    .map((col, idx) => {
+      const status: FusionColumnResult['status'] =
+        col.status === 'error' ? 'error' : col.status === 'loading' ? 'loading' : 'done';
+      const entry: Record<string, unknown> = {
+        id: sanitizeId(col.id || `fc_${idx}`, 'fc'),
+        engineName: String(col.engineName || 'Analyse').slice(0, 100),
+        providerLabel: String(col.providerLabel || '').slice(0, 80),
+        angle: String(col.angle || '').slice(0, 120),
+        content: String(col.content || '').slice(0, 4000),
+        status,
+      };
+      if (typeof col.error === 'string' && col.error.trim()) {
+        entry.error = col.error.trim().slice(0, 300);
+      }
+      if (typeof col.durationMs === 'number' && Number.isFinite(col.durationMs) && col.durationMs >= 0) {
+        entry.durationMs = Math.min(600000, Math.floor(col.durationMs));
+      }
+      return entry;
+    });
+}
+
+function hydrateFusionColumns(raw: unknown): FusionColumnResult[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const cols: FusionColumnResult[] = [];
+  for (const item of raw.slice(0, 6)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const statusRaw = obj.status;
+    const status: FusionColumnResult['status'] =
+      statusRaw === 'error' ? 'error' : statusRaw === 'loading' ? 'loading' : 'done';
+    cols.push({
+      id: typeof obj.id === 'string' && obj.id ? obj.id : `fc_${cols.length}`,
+      engineName: typeof obj.engineName === 'string' ? obj.engineName : 'Analyse',
+      providerLabel: typeof obj.providerLabel === 'string' ? obj.providerLabel : '',
+      angle: typeof obj.angle === 'string' ? obj.angle : '',
+      content: typeof obj.content === 'string' ? obj.content : '',
+      status,
+      error: typeof obj.error === 'string' ? obj.error : undefined,
+      durationMs: typeof obj.durationMs === 'number' ? obj.durationMs : undefined,
+    });
   }
-  const safeSources = sanitizeSources(msg.sources);
-  if (safeSources.length > 0) {
-    payload.sources = safeSources;
-  }
-  if (typeof msg.imageDataUrl === 'string') {
-    const normalizedImg = msg.imageDataUrl.replace(
-      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);charset=utf-8;base64,/i,
-      'data:image/$1;base64,'
-    );
-    if (
-      normalizedImg.length <= 350000 &&
-      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(normalizedImg)
-    ) {
-      payload.imageDataUrl = normalizedImg;
-    }
-  }
-  return payload;
+  return cols.length > 0 ? cols : undefined;
+}
+
+function sanitizeMemoryFacts(facts?: MemoryFact[]): Array<{ id: string; content: string; createdAt: number }> {
+  if (!Array.isArray(facts)) return [];
+  return facts
+    .filter((f) => f && typeof f.content === 'string' && f.content.trim().length > 0)
+    .slice(0, 30)
+    .map((f, idx) => ({
+      id: sanitizeId(f.id || `mem_${idx}`, 'mem'),
+      content: f.content.trim().slice(0, 400),
+      createdAt: clampTimestampMs(f.createdAt),
+    }));
 }
 
 function getClientContext(): {
@@ -182,7 +288,93 @@ function getClientContext(): {
   return { locale, timezone, deviceType };
 }
 
-export async function ensureUserProfile(account: GoogleAccountInfo): Promise<void> {
+function buildMessageDocPayload(uid: string, msg: ChatMessage): Record<string, unknown> {
+  const msgId = sanitizeId(msg.id, 'm');
+  const createdAtMs = clampTimestampMs(msg.createdAt);
+  const { locale, deviceType } = getClientContext();
+
+  const payload: Record<string, unknown> = {
+    id: msgId,
+    ownerId: uid,
+    role: msg.role === 'assistant' ? 'assistant' : 'user',
+    content: String(msg.content || '').slice(0, 32000),
+    deviceType,
+    locale,
+    createdAtMs,
+    createdAt: serverTimestamp(),
+  };
+
+  if (msg.modelId && VALID_MODES.has(msg.modelId)) {
+    payload.modelId = msg.modelId;
+  }
+  if (typeof msg.resolvedModelName === 'string' && msg.resolvedModelName.trim()) {
+    payload.resolvedModelName = msg.resolvedModelName.trim().slice(0, 100);
+  }
+  if (typeof msg.providerLabel === 'string' && msg.providerLabel.trim()) {
+    payload.providerLabel = msg.providerLabel.trim().slice(0, 80);
+  }
+  if (msg.thinkingLevel && VALID_THINKING_LEVELS.has(msg.thinkingLevel)) {
+    payload.thinkingLevel = msg.thinkingLevel;
+  }
+  if (typeof msg.fallbackNotice === 'string' && msg.fallbackNotice.trim()) {
+    payload.fallbackNotice = msg.fallbackNotice.trim().slice(0, 300);
+  }
+  if (typeof msg.isError === 'boolean') {
+    payload.isError = msg.isError;
+  }
+  if (msg.feedback === 'up' || msg.feedback === 'down') {
+    payload.feedback = msg.feedback;
+  }
+
+  const safeSources = sanitizeSources(msg.sources);
+  if (safeSources.length > 0) {
+    payload.sources = safeSources;
+  }
+
+  const safeAttachments = sanitizeAttachments(msg.attachments);
+  if (safeAttachments.length > 0) {
+    payload.attachments = safeAttachments;
+  }
+
+  const safeFusionColumns = sanitizeFusionColumns(msg.fusionColumns);
+  if (safeFusionColumns.length > 0) {
+    payload.fusionColumns = safeFusionColumns;
+  }
+
+  if (typeof msg.imageDataUrl === 'string') {
+    const normalizedImg = msg.imageDataUrl
+      .trim()
+      .replace(
+        /^data:image\/(svg\+xml|png|jpeg|jpg|webp);charset=utf-8;base64,/i,
+        'data:image/$1;base64,'
+      );
+    if (
+      normalizedImg.length <= 700000 &&
+      /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(normalizedImg)
+    ) {
+      payload.imageDataUrl = normalizedImg;
+    }
+  }
+
+  return payload;
+}
+
+async function buildMessageDocPayloadAsync(
+  uid: string,
+  msg: ChatMessage
+): Promise<Record<string, unknown>> {
+  let preparedMsg = msg;
+  if (typeof msg.imageDataUrl === 'string' && msg.imageDataUrl.trim()) {
+    const compact = await compressImageForStorage(msg.imageDataUrl, 650000, 1024);
+    preparedMsg = { ...msg, imageDataUrl: compact };
+  }
+  return buildMessageDocPayload(uid, preparedMsg);
+}
+
+export async function ensureUserProfile(
+  account: GoogleAccountInfo,
+  localProfile?: Partial<UserProfile>
+): Promise<void> {
   const uid = account.uid;
   const userPath = `users/${uid}`;
   const ref = doc(db, 'users', uid);
@@ -205,8 +397,18 @@ export async function ensureUserProfile(account: GoogleAccountInfo): Promise<voi
         locale,
         timezone,
         deviceType,
+        language:
+          localProfile?.language === 'en' || localProfile?.language === 'es'
+            ? localProfile.language
+            : 'fr',
+        theme: localProfile?.theme === 'light' ? 'light' : 'dark',
+        customInstructions: String(localProfile?.customInstructions || '').slice(0, 2000),
+        memoryEnabled:
+          typeof localProfile?.memoryEnabled === 'boolean' ? localProfile.memoryEnabled : true,
+        memoryFacts: sanitizeMemoryFacts(localProfile?.memoryFacts),
         totalMessages: 0,
         totalImages: 0,
+        totalConversations: 0,
         lastActiveAt: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -228,6 +430,174 @@ export async function ensureUserProfile(account: GoogleAccountInfo): Promise<voi
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export interface CloudUserPreferences {
+  language?: 'fr' | 'en' | 'es';
+  theme?: 'dark' | 'light';
+  customInstructions?: string;
+  memoryEnabled?: boolean;
+  memoryFacts?: MemoryFact[];
+  lastMode?: string;
+}
+
+export async function loadUserProfileFromCloud(uid: string): Promise<CloudUserPreferences | null> {
+  const userPath = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const out: CloudUserPreferences = {};
+    if (data.language === 'fr' || data.language === 'en' || data.language === 'es') {
+      out.language = data.language;
+    }
+    if (data.theme === 'dark' || data.theme === 'light') {
+      out.theme = data.theme;
+    }
+    if (typeof data.customInstructions === 'string') {
+      out.customInstructions = data.customInstructions.slice(0, 2000);
+    }
+    if (typeof data.memoryEnabled === 'boolean') {
+      out.memoryEnabled = data.memoryEnabled;
+    }
+    if (Array.isArray(data.memoryFacts)) {
+      out.memoryFacts = data.memoryFacts
+        .filter((f: any) => f && typeof f.content === 'string' && f.content.trim())
+        .slice(0, 30)
+        .map((f: any, idx: number) => ({
+          id: typeof f.id === 'string' && f.id ? f.id : `mem_${idx}`,
+          content: String(f.content).slice(0, 400),
+          createdAt: toMillis(f.createdAt),
+        }));
+    }
+    if (typeof data.lastMode === 'string' && data.lastMode.trim()) {
+      out.lastMode = data.lastMode.trim().slice(0, 40);
+    }
+    return out;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userPath);
+  }
+}
+
+export async function syncUserPreferencesToCloud(
+  uid: string,
+  profile: UserProfile,
+  lastMode?: string
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  const userPath = `users/${uid}`;
+  const { locale, timezone, deviceType } = getClientContext();
+  try {
+    const patch: Record<string, unknown> = {
+      locale,
+      timezone,
+      deviceType,
+      language: profile.language === 'en' || profile.language === 'es' ? profile.language : 'fr',
+      theme: profile.theme === 'light' ? 'light' : 'dark',
+      customInstructions: String(profile.customInstructions || '').slice(0, 2000),
+      memoryEnabled: Boolean(profile.memoryEnabled),
+      memoryFacts: sanitizeMemoryFacts(profile.memoryFacts),
+      lastActiveAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (typeof lastMode === 'string' && lastMode.trim()) {
+      patch.lastMode = lastMode.trim().slice(0, 40);
+    }
+    await updateDoc(doc(db, 'users', uid), patch);
+  } catch {
+    // Non-fatal: avoid disrupting UX if profile doc is still initializing
+  }
+}
+
+export async function saveStoredFileToCloud(
+  uid: string,
+  record: StoredFileRecord
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  const fileId = sanitizeId(record.id, 'f');
+  const filePath = `users/${uid}/files/${fileId}`;
+  const kind: Attachment['kind'] = VALID_FILE_KINDS.has(record.kind) ? record.kind : 'document';
+  const payload: Record<string, unknown> = {
+    id: fileId,
+    ownerId: uid,
+    name: String(record.name || 'Fichier').trim().slice(0, 240) || 'Fichier',
+    mimeType: String(record.mimeType || 'application/octet-stream').slice(0, 120),
+    size: Math.max(0, Math.min(104857600, Math.floor(Number.isFinite(record.size) ? record.size : 0))),
+    kind,
+    uploadedAtMs: clampTimestampMs(record.uploadedAt),
+    createdAt: serverTimestamp(),
+  };
+  if (typeof record.summary === 'string' && record.summary.trim()) {
+    payload.summary = record.summary.trim().slice(0, 200);
+  }
+  if (typeof record.extractedPreview === 'string' && record.extractedPreview.trim()) {
+    payload.extractedPreview = record.extractedPreview.trim().slice(0, 1000);
+  }
+  if (typeof record.conversationId === 'string' && record.conversationId.trim()) {
+    payload.conversationId = sanitizeId(record.conversationId, 'c');
+  }
+  if (record.source === 'uploaded' || record.source === 'generated') {
+    payload.source = record.source;
+  }
+  if (typeof record.previewDataUrl === 'string' && record.previewDataUrl.trim()) {
+    const compactPreview = await compressImageForStorage(record.previewDataUrl, 260000, 560);
+    if (compactPreview) {
+      payload.previewDataUrl = compactPreview;
+    }
+  }
+  try {
+    await setDoc(doc(db, 'users', uid, 'files', fileId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, filePath);
+  }
+}
+
+export async function loadStoredFilesFromCloud(uid: string): Promise<StoredFileRecord[]> {
+  const path = `users/${uid}/files`;
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(100));
+    const snap = await getDocs(q);
+    const items: StoredFileRecord[] = snap.docs.map((d) => {
+      const data = d.data();
+      const kindRaw = typeof data.kind === 'string' ? (data.kind as Attachment['kind']) : 'document';
+      return {
+        id: String(data.id || d.id),
+        name: String(data.name || 'Fichier'),
+        mimeType: String(data.mimeType || 'application/octet-stream'),
+        size: typeof data.size === 'number' && Number.isFinite(data.size) ? data.size : 0,
+        kind: VALID_FILE_KINDS.has(kindRaw) ? kindRaw : 'document',
+        summary: typeof data.summary === 'string' ? data.summary : undefined,
+        extractedPreview:
+          typeof data.extractedPreview === 'string' ? data.extractedPreview : undefined,
+        conversationId:
+          typeof data.conversationId === 'string' ? data.conversationId : undefined,
+        source:
+          data.source === 'generated' || data.source === 'uploaded' ? data.source : undefined,
+        previewDataUrl:
+          typeof data.previewDataUrl === 'string' &&
+          /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(data.previewDataUrl)
+            ? data.previewDataUrl
+            : undefined,
+        uploadedAt:
+          typeof data.uploadedAtMs === 'number' ? data.uploadedAtMs : toMillis(data.createdAt),
+      };
+    });
+    items.sort((a, b) => b.uploadedAt - a.uploadedAt);
+    return items;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteStoredFileFromCloud(uid: string, fileId: string): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  const safeId = sanitizeId(fileId, 'f');
+  const filePath = `users/${uid}/files/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'files', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, filePath);
   }
 }
 
@@ -302,17 +672,15 @@ export async function createSharedChatLink(
       entry.resolvedModelName = m.resolvedModelName.trim().slice(0, 100);
     }
     const safeImg =
-      typeof m.imageDataUrl === 'string' &&
-      m.imageDataUrl.length <= 220000 &&
-      /^data:image\/(svg\+xml|png|jpeg|jpg|webp|gif);(?:charset=utf-8;)?base64,/i.test(m.imageDataUrl)
-        ? m.imageDataUrl
+      typeof m.imageDataUrl === 'string'
+        ? await compressImageForStorage(m.imageDataUrl, 360000, 896)
         : undefined;
-    if (safeImg && approxBytes + safeImg.length < 700000) {
+    if (safeImg && approxBytes + safeImg.length < 760000) {
       entry.imageDataUrl = safeImg;
       approxBytes += safeImg.length;
     }
     approxBytes += safeContent.length + 200;
-    if (approxBytes > 820000) break;
+    if (approxBytes > 840000) break;
     packedMessages.push(entry);
   }
 
@@ -332,9 +700,7 @@ export async function createSharedChatLink(
     });
     void logAnalyticsEvent(uid, 'share_link_created', mode);
     const origin =
-      typeof window !== 'undefined'
-        ? window.location.origin
-        : 'https://ais-pre-qngm24veu7dldhep5c3e6i-944423250438.europe-west2.run.app';
+      typeof window !== 'undefined' ? window.location.origin : 'https://tdbg.ai';
     const shareUrlObj = new URL(origin);
     shareUrlObj.searchParams.set('share', shareId);
     return { shareId, url: shareUrlObj.toString() };
@@ -388,7 +754,7 @@ export function subscribeUserConversations(
   const q = query(
     collection(db, path),
     where('ownerId', '==', uid),
-    limit(60)
+    limit(150)
   );
 
   return onSnapshot(
@@ -400,7 +766,8 @@ export function subscribeUserConversations(
         return {
           id: String(data.id || d.id),
           title: String(data.title || 'Nouveau chat'),
-          createdAt: toMillis(data.createdAt),
+          createdAt:
+            typeof data.createdAtMs === 'number' ? data.createdAtMs : toMillis(data.createdAt),
           updatedAt: toMillis(data.updatedAt),
           mode,
           isFusion: Boolean(data.isFusion),
@@ -432,19 +799,34 @@ export async function loadConversationMessages(
   const convId = sanitizeId(conversationId, 'c');
   const path = `users/${uid}/conversations/${convId}/messages`;
   try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(200));
+    const q = query(collection(db, path), where('ownerId', '==', uid), limit(500));
     const snap = await getDocs(q);
     const msgs: ChatMessage[] = snap.docs.map((d) => {
       const data = d.data();
+      const modelIdRaw = typeof data.modelId === 'string' ? (data.modelId as ModelEngineId) : undefined;
+      const thinkingRaw =
+        typeof data.thinkingLevel === 'string' ? (data.thinkingLevel as ThinkingLevel) : undefined;
+      const feedback: ChatMessage['feedback'] =
+        data.feedback === 'up' || data.feedback === 'down' ? data.feedback : undefined;
       return {
         id: String(data.id || d.id),
         role: data.role === 'assistant' ? 'assistant' : 'user',
         content: String(data.content || ''),
         createdAt: typeof data.createdAtMs === 'number' ? data.createdAtMs : toMillis(data.createdAt),
+        modelId: modelIdRaw && VALID_MODES.has(modelIdRaw) ? modelIdRaw : undefined,
         resolvedModelName:
           typeof data.resolvedModelName === 'string' ? data.resolvedModelName : undefined,
+        providerLabel:
+          typeof data.providerLabel === 'string' ? data.providerLabel : undefined,
+        thinkingLevel:
+          thinkingRaw && VALID_THINKING_LEVELS.has(thinkingRaw) ? thinkingRaw : undefined,
+        fallbackNotice:
+          typeof data.fallbackNotice === 'string' ? data.fallbackNotice : undefined,
         isError: typeof data.isError === 'boolean' ? data.isError : undefined,
         sources: Array.isArray(data.sources) ? data.sources : undefined,
+        attachments: hydrateAttachments(data.attachments),
+        fusionColumns: hydrateFusionColumns(data.fusionColumns),
+        feedback,
         imageDataUrl:
           typeof data.imageDataUrl === 'string' &&
           /^data:image\/(svg\+xml|png|jpeg|jpg|webp);base64,/i.test(data.imageDataUrl)
@@ -459,6 +841,24 @@ export async function loadConversationMessages(
   }
 }
 
+type PendingOp =
+  | { kind: 'set'; ref: DocumentReference; data: Record<string, unknown> }
+  | { kind: 'update'; ref: DocumentReference; data: Record<string, unknown> }
+  | { kind: 'delete'; ref: DocumentReference };
+
+async function commitOpsInChunks(ops: PendingOp[]): Promise<void> {
+  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
+    const batch = writeBatch(db);
+    const slice = ops.slice(i, i + MAX_BATCH_OPS);
+    for (const op of slice) {
+      if (op.kind === 'set') batch.set(op.ref, op.data);
+      else if (op.kind === 'update') batch.update(op.ref, op.data);
+      else batch.delete(op.ref);
+    }
+    await batch.commit();
+  }
+}
+
 export async function saveConversationToCloud(
   uid: string,
   conv: Conversation,
@@ -470,15 +870,47 @@ export async function saveConversationToCloud(
   const messagesPath = `${convPath}/messages`;
   const title = (conv.title || 'Nouveau chat').trim().slice(0, 120) || 'Nouveau chat';
   const mode: ModelEngineId = VALID_MODES.has(conv.mode) ? conv.mode : 'auto';
-  const boundedMessages = conv.messages.slice(-200);
+  const boundedMessages = conv.messages.slice(-500);
   const nextIds = new Set(boundedMessages.map((m) => sanitizeId(m.id, 'm')));
+  const { locale, deviceType } = getClientContext();
+
+  const attachmentCount = Math.min(
+    1000,
+    boundedMessages.reduce(
+      (sum, m) => sum + (Array.isArray(m.attachments) ? m.attachments.length : 0),
+      0
+    )
+  );
+  const generatedImageCount = Math.min(
+    1000,
+    boundedMessages.reduce(
+      (sum, m) =>
+        sum + (m.role === 'assistant' && typeof m.imageDataUrl === 'string' && m.imageDataUrl ? 1 : 0),
+      0
+    )
+  );
+  const lastMsg = boundedMessages[boundedMessages.length - 1];
+  const lastMessagePreview = lastMsg
+    ? String(lastMsg.content || '').replace(/\s+/g, ' ').trim().slice(0, 300)
+    : undefined;
+  const lastAssistantMsg = [...boundedMessages]
+    .reverse()
+    .find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content.trim());
+  const lastAssistantReply = lastAssistantMsg
+    ? String(lastAssistantMsg.content).trim().slice(0, 4000)
+    : undefined;
+  const lastMessageRole: 'user' | 'assistant' | undefined = lastMsg
+    ? lastMsg.role === 'assistant'
+      ? 'assistant'
+      : 'user'
+    : undefined;
 
   try {
-    const batch = writeBatch(db);
     const convRef = doc(db, 'users', uid, 'conversations', convId);
+    const ops: PendingOp[] = [];
 
     if (!alreadyExistsInCloud) {
-      batch.set(convRef, {
+      const createData: Record<string, unknown> = {
         id: convId,
         ownerId: uid,
         title,
@@ -486,40 +918,93 @@ export async function saveConversationToCloud(
         isFusion: Boolean(conv.isFusion),
         pinned: Boolean(conv.pinned),
         messageCount: boundedMessages.length,
+        attachmentCount,
+        generatedImageCount,
+        deviceType,
+        locale,
+        createdAtMs: clampTimestampMs(conv.createdAt),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (lastMessagePreview) createData.lastMessagePreview = lastMessagePreview;
+      if (lastAssistantReply) createData.lastAssistantReply = lastAssistantReply;
+      if (lastMessageRole) createData.lastMessageRole = lastMessageRole;
+      ops.push({ kind: 'set', ref: convRef, data: createData });
     } else {
-      batch.update(convRef, {
+      const updateData: Record<string, unknown> = {
         title,
         mode,
         isFusion: Boolean(conv.isFusion),
         pinned: Boolean(conv.pinned),
         messageCount: boundedMessages.length,
+        attachmentCount,
+        generatedImageCount,
+        deviceType,
+        locale,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (lastMessagePreview) updateData.lastMessagePreview = lastMessagePreview;
+      if (lastAssistantReply) updateData.lastAssistantReply = lastAssistantReply;
+      if (lastMessageRole) updateData.lastMessageRole = lastMessageRole;
+      ops.push({ kind: 'update', ref: convRef, data: updateData });
     }
 
     // Write only new immutable message documents (saves quota and avoids duplicates)
     for (const msg of boundedMessages) {
       const msgId = sanitizeId(msg.id, 'm');
       if (!knownMessageIds.has(msgId)) {
-        const msgRef = doc(db, messagesPath, msgId);
-        batch.set(msgRef, buildMessageDocPayload(uid, { ...msg, id: msgId }));
+        const msgPayload = await buildMessageDocPayloadAsync(uid, { ...msg, id: msgId });
+        ops.push({
+          kind: 'set',
+          ref: doc(db, messagesPath, msgId),
+          data: msgPayload,
+        });
       }
     }
 
     // Remove any orphaned messages if the user edited/regenerated an earlier turn
     for (const oldId of knownMessageIds) {
       if (!nextIds.has(oldId)) {
-        batch.delete(doc(db, messagesPath, oldId));
+        ops.push({
+          kind: 'delete',
+          ref: doc(db, messagesPath, oldId),
+        });
       }
     }
 
-    await batch.commit();
+    await commitOpsInChunks(ops);
+
+    // Non-fatal counter bump on user profile when a brand-new conversation is created
+    if (!alreadyExistsInCloud) {
+      void updateDoc(doc(db, 'users', uid), {
+        totalConversations: increment(1),
+        lastActiveAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
     return nextIds;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, convPath);
+  }
+}
+
+export async function saveMessageFeedbackInCloud(
+  uid: string,
+  conversationId: string,
+  messageId: string,
+  feedback: 'up' | 'down' | null
+): Promise<void> {
+  if (!uid || !auth.currentUser || auth.currentUser.uid !== uid) return;
+  const convId = sanitizeId(conversationId, 'c');
+  const msgId = sanitizeId(messageId, 'm');
+  const msgPath = `users/${uid}/conversations/${convId}/messages/${msgId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'conversations', convId, 'messages', msgId), {
+      feedback: feedback === 'up' || feedback === 'down' ? feedback : 'none',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, msgPath);
   }
 }
 
@@ -568,14 +1053,11 @@ export async function deleteConversationFromCloud(
   const messagesPath = `${convPath}/messages`;
   try {
     const msgSnap = await getDocs(
-      query(collection(db, messagesPath), where('ownerId', '==', uid), limit(450))
+      query(collection(db, messagesPath), where('ownerId', '==', uid), limit(1000))
     );
-    const batch = writeBatch(db);
-    for (const d of msgSnap.docs) {
-      batch.delete(d.ref);
-    }
-    batch.delete(doc(db, 'users', uid, 'conversations', convId));
-    await batch.commit();
+    const ops: PendingOp[] = msgSnap.docs.map((d) => ({ kind: 'delete', ref: d.ref }));
+    ops.push({ kind: 'delete', ref: doc(db, 'users', uid, 'conversations', convId) });
+    await commitOpsInChunks(ops);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, convPath);
   }
@@ -587,7 +1069,7 @@ export async function migrateLocalConversationsToCloud(
   existingCloudIds: Set<string>
 ): Promise<string[]> {
   const migrated: string[] = [];
-  for (const conv of localConversations.slice(0, 15)) {
+  for (const conv of localConversations) {
     const convId = sanitizeId(conv.id, 'c');
     if (existingCloudIds.has(convId) || conv.messages.length === 0) continue;
     try {

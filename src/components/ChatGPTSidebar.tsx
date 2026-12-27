@@ -164,8 +164,8 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
         key={conv.id}
         className={`group relative flex items-center rounded-lg transition-colors ${
           isActive
-            ? 'bg-black/8 dark:bg-[#212121]'
-            : 'hover:bg-black/5 dark:hover:bg-[#212121]/70'
+            ? 'bg-black/6 dark:bg-[#262626]'
+            : 'hover:bg-black/4 dark:hover:bg-[#242424]'
         }`}
       >
         {isRenaming ? (
@@ -182,7 +182,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                 setRenameDraft('');
               }
             }}
-            className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[14px] leading-5 text-[#0D0D0D] ring-1 ring-[#10A37F] focus:outline-none dark:bg-[#2F2F2F] dark:text-white"
+            className="w-full rounded-lg bg-white px-2.5 py-1.5 text-[14px] leading-5 text-[#0D0D0D] ring-1 ring-black/25 focus:outline-none dark:bg-[#2F2F2F] dark:text-[#ECECEC] dark:ring-white/30"
           />
         ) : (
           <>
@@ -199,7 +199,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
               }`}
             >
               {conv.pinned && (
-                <Pin className="h-3.5 w-3.5 shrink-0 text-[#10A37F]" aria-hidden="true" />
+                <Pin className="h-3.5 w-3.5 shrink-0 text-[#8E8E8E]" aria-hidden="true" />
               )}
               <span className="truncate">{conv.title || 'Nouveau chat'}</span>
             </button>
@@ -319,7 +319,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex h-full w-[260px] shrink-0 flex-col bg-[#F9F9F9] transition-transform duration-150 ease-out dark:bg-[#171717] lg:static lg:transition-[width,opacity] lg:duration-150 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-[260px] shrink-0 flex-col bg-[#F9F9F9] transition-transform duration-150 ease-out dark:bg-[#181818] lg:static lg:transition-[width,opacity] lg:duration-150 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full'
         } ${collapsed ? 'lg:w-0 lg:overflow-hidden lg:opacity-0 lg:pointer-events-none' : 'lg:translate-x-0 lg:w-[260px] lg:opacity-100'}`}
       >
@@ -468,7 +468,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                 {pinnedList.length > 0 && (
                   <div className="mb-3">
                     <p className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[12px] font-semibold text-[#8E8E8E]">
-                      <Pin className="h-3 w-3 text-[#10A37F]" />
+                      <Pin className="h-3 w-3 text-[#8E8E8E]" />
                       Épinglés
                     </p>
                     <ul className="space-y-0.5">
@@ -632,7 +632,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                     className="h-8 w-8 shrink-0 rounded-full object-cover"
                   />
                 ) : (
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#10A37F] text-xs font-semibold text-white">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#303030] text-xs font-semibold text-[#ECECEC] dark:bg-[#3A3A3A]">
                     {googleUser.displayName.slice(0, 2).toUpperCase()}
                   </div>
                 )}
