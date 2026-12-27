@@ -34,25 +34,6 @@ import type {
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-// Restore exact /api/... path if a serverless proxy (e.g. Vercel) rewrites req.url to /api/index.js
-app.use((req, _res, next) => {
-  const rawUrl = req.url || '';
-  if (rawUrl.startsWith('/api/index')) {
-    const qIdx = rawUrl.indexOf('?');
-    if (qIdx >= 0) {
-      const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
-      const forwarded = params.get('__tdbg_api_path');
-      if (forwarded) {
-        params.delete('__tdbg_api_path');
-        const rest = params.toString();
-        const cleanPath = forwarded.replace(/^\/+/, '');
-        req.url = `/api/${cleanPath}${rest ? `?${rest}` : ''}`;
-      }
-    }
-  }
-  next();
-});
-
 app.use(express.json({ limit: '50mb' }));
 
 // Lightweight per-IP sliding window rate limiter for API routes
@@ -238,7 +219,7 @@ async function generateStructuredJsonWithResilience(opts: {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, ready: isGeminiConfigured() || isOpenAIConfigured() || isAnthropicConfigured(), hasKey: isGeminiConfigured(), runtime: process.env.VERCEL ? 'vercel' : 'node' });
+  res.json({ ok: true, ready: isGeminiConfigured() || isOpenAIConfigured() || isAnthropicConfigured() });
 });
 
 // Live honest model catalog

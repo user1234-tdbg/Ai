@@ -290,11 +290,7 @@ async function startServer() {
   });
 }
 
-export default app;
-
-if (!process.env.VERCEL) {
-  startServer().catch((err) => {
-    console.error('Failed to start TDBG AI server:', err);
-    process.exit(1);
-  });
-}
+startServer().catch((err) => {
+  console.error('Failed to start TDBG AI server:', err);
+  process.exit(1);
+});
