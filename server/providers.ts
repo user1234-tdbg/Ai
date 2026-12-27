@@ -273,7 +273,7 @@ export function routeExpertMode(
   if (/(équation|exercice|maths|math|physique|chimie|biologie|svt|théorème|dérivée|intégrale|devoir|révision|quiz|bac|brevet|calculer)/.test(p)) {
     return 'gauth';
   }
-  if (/(```|function |const |typescript|python|react|bug|erreur|code|api|sql|regex|algorithme|développ|html|css)/.test(p)) {
+  if (/(```|\bfunction\s|\bconst\s|\btypescript\b|\bpython\b|\breact\b|\bbug\b|\berreur\b|\bcode\b|\bapi\b|\bsql\b|\bregex\b|algorithme|développ|\bhtml\b|\bcss\b)/.test(p)) {
     return 'developer';
   }
   if (/(actualité|aujourd'hui|récent|dernier|2025|2026|sources|recherche web|comparer les sources|prix actuel|météo|nouvelles)/.test(p)) {

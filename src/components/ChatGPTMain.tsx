@@ -1210,6 +1210,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               const e = await resp.json().catch(() => ({}));
               throw new Error(e.error || `Erreur (${resp.status})`);
             }
+            const contentType = resp.headers.get('content-type') || '';
+            if (!contentType.includes('text/event-stream')) {
+              throw new Error(
+                'Le serveur API n’a pas répondu correctement (réponse invalide). Vérifiez le déploiement et la variable GEMINI_API_KEY.'
+              );
+            }
             await consumeSSE(resp, (event, data) => {
               resetWatchdog();
               const buf = bufRef.current;
