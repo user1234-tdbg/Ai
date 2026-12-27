@@ -1,9 +1,10 @@
-import app from '../server/apiApp.ts';
+import { createTdbgServer } from '../server.ts';
 
-// Single catch-all Vercel Function for the existing Express API.
-// The Express app already defines the /api/* endpoints used by the client.
+// One Node.js HTTP server handles the existing Express REST API and /api/live WebSocket.
 export const config = {
   maxDuration: 60,
 };
 
-export default app;
+const server = await createTdbgServer({ serveFrontend: false });
+
+export default server;
