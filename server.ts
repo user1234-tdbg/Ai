@@ -14,9 +14,10 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 
 // Mount Vite in dev, static dist in production
-async function startServer() {
+export async function createTdbgServer(options: { serveFrontend?: boolean } = {}) {
+  const serveFrontend = options.serveFrontend ?? true;
   const isProd = process.env.NODE_ENV === 'production';
-  if (isProd) {
+  if (serveFrontend && isProd) {
     const distPath = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distPath)) {
       app.use(
@@ -33,7 +34,7 @@ async function startServer() {
         res.sendFile(path.join(distPath, 'index.html'));
       });
     }
-  } else {
+  } else if (serveFrontend) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -285,12 +286,18 @@ async function startServer() {
     clientWs.on('error', cleanup);
   });
 
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`TDBG AI server listening on http://localhost:${PORT}`);
-  });
+  return server;
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start TDBG AI server:', err);
-  process.exit(1);
-});
+if (process.env.VERCEL !== '1') {
+  void createTdbgServer()
+    .then((server) => {
+      server.listen(PORT, '0.0.0.0', () => {
+        console.log(`TDBG AI server listening on http://localhost:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to start TDBG AI server:', err);
+      process.exit(1);
+    });
+}
