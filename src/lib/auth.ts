@@ -14,7 +14,12 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
 ];
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const resolvedFirebaseConfig =
+  typeof window !== 'undefined' && window.location.hostname === 'tdbgai.vercel.app'
+    ? { ...firebaseConfig, authDomain: 'tdbgai.vercel.app' }
+    : firebaseConfig;
+
+const app = getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();

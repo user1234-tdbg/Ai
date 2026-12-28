@@ -15,7 +15,15 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/__/auth/(.*)",
+      "destination": "https://gen-lang-client-0617378251.firebaseapp.com/__/auth/$1"
+    },
+    {
+      "source": "/__/firebase/(.*)",
+      "destination": "https://gen-lang-client-0617378251.firebaseapp.com/__/firebase/$1"
+    },
+    {
+      "source": "/((?!api/|__/auth/|__/firebase/).*)",
       "destination": "/index.html"
     }
   ]

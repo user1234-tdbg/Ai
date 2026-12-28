@@ -36,7 +36,12 @@ import type {
   UserProfile,
 } from '../types/tdbg.ts';
 
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const resolvedFirebaseConfig =
+  typeof window !== 'undefined' && window.location.hostname === 'tdbgai.vercel.app'
+    ? { ...firebaseConfig, authDomain: 'tdbgai.vercel.app' }
+    : firebaseConfig;
+
+const app = getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
 // Pass explicit firestoreDatabaseId provisioned for this applet.
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 
