@@ -119,6 +119,8 @@ export class LiveVoiceController {
   private retryCount = 0;
   private retryTimer: number | null = null;
   private hadReady = false;
+  private transport: 'proxy' | 'direct' = 'proxy';
+  private triedDirectFallback = false;
 
   public async connect(): Promise<void> {
     this.stopped = false;
@@ -145,7 +147,15 @@ export class LiveVoiceController {
       this.opts.onLevels(this.lastInputLevel, this.lastOutputLevel);
     }, 40);
 
-    this.openSocket();
+    const isVercelHost = /\.vercel\.app$/i.test(window.location.hostname);
+    this.transport = isVercelHost ? 'direct' : 'proxy';
+    this.triedDirectFallback = isVercelHost;
+
+    if (this.transport === 'direct') {
+      void this.openDirectTokenSocket();
+    } else {
+      this.openSocket();
+    }
 
     const micPromise = (async () => {
       const prewarmed = this.opts.prewarmedStream;
@@ -208,6 +218,14 @@ export class LiveVoiceController {
 
   private scheduleReconnect(reason?: string): void {
     if (this.stopped) return;
+    if (this.transport === 'proxy' && !this.hadReady && !this.triedDirectFallback) {
+      this.triedDirectFallback = true;
+      this.transport = 'direct';
+      this.wsReady = false;
+      this.opts.onStatus('connecting');
+      void this.openDirectTokenSocket();
+      return;
+    }
     if (this.retryCount < 2) {
       this.retryCount += 1;
       this.wsReady = false;
@@ -215,15 +233,19 @@ export class LiveVoiceController {
       if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
       this.retryTimer = window.setTimeout(() => {
         this.retryTimer = null;
-        if (!this.stopped) this.openSocket();
+        if (this.stopped) return;
+        if (this.transport === 'direct') {
+          void this.openDirectTokenSocket();
+        } else {
+          this.openSocket();
+        }
       }, 350 * this.retryCount);
       return;
     }
     this.opts.onStatus('error', reason || 'Connexion vocale interrompue. Appuyez sur Réessayer.');
   }
 
-  private openSocket(): void {
-    if (this.stopped) return;
+  private resetSocket(): void {
     if (this.ws) {
       try {
         this.ws.onopen = null;
@@ -236,6 +258,172 @@ export class LiveVoiceController {
       }
       this.ws = null;
     }
+  }
+
+  private async decodeWsPayload(data: unknown): Promise<string | null> {
+    if (typeof data === 'string') return data;
+    if (data instanceof Blob) {
+      try {
+        return await data.text();
+      } catch {
+        return null;
+      }
+    }
+    if (data instanceof ArrayBuffer) {
+      try {
+        return new TextDecoder().decode(data);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async openDirectTokenSocket(): Promise<void> {
+    if (this.stopped) return;
+    this.resetSocket();
+
+    let tokenData: {
+      token?: string;
+      model?: string;
+      voiceName?: string;
+      systemInstruction?: string;
+      apiVersion?: string;
+      error?: string;
+    };
+
+    try {
+      const resp = await fetch('/api/live/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          voiceName: this.opts.voiceName,
+          language: this.opts.language,
+          history: this.opts.history.slice(-20),
+          customInstructions: this.opts.customInstructions || '',
+        }),
+      });
+      tokenData = await resp.json().catch(() => ({}));
+      if (!resp.ok || !tokenData?.token) {
+        throw new Error(tokenData?.error || 'Impossible d’ouvrir la session vocale.');
+      }
+    } catch (err: any) {
+      if (this.stopped) return;
+      this.scheduleReconnect(err?.message || 'Service vocal temporairement indisponible.');
+      return;
+    }
+
+    if (this.stopped) return;
+
+    const apiVersion = tokenData.apiVersion === 'v1beta' ? 'v1beta' : 'v1alpha';
+    const modelName = tokenData.model || 'gemini-4-live';
+    const normalizedModel = modelName.startsWith('models/') ? modelName : `models/${modelName}`;
+    const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(tokenData.token)}`;
+
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+    let failedThisSocket = false;
+
+    ws.onopen = () => {
+      if (this.stopped || this.ws !== ws) {
+        ws.close();
+        return;
+      }
+      const setupPayload: Record<string, any> = {
+        setup: {
+          model: normalizedModel,
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: tokenData.voiceName || this.opts.voiceName || 'Zephyr' },
+              },
+            },
+          },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          ...(tokenData.systemInstruction
+            ? {
+                systemInstruction: {
+                  parts: [{ text: tokenData.systemInstruction }],
+                },
+              }
+            : {}),
+        },
+      };
+      ws.send(JSON.stringify(setupPayload));
+    };
+
+    ws.onmessage = async (event) => {
+      if (this.stopped || this.ws !== ws) return;
+      const text = await this.decodeWsPayload(event.data);
+      if (!text || this.stopped || this.ws !== ws) return;
+      let msg: any;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+
+      if (msg.setupComplete && !this.wsReady) {
+        this.wsReady = true;
+        this.hadReady = true;
+        this.retryCount = 0;
+        if (this.micReady) {
+          this.startMicStreaming();
+          this.opts.onStatus(this.muted ? 'muted' : 'listening');
+        }
+        return;
+      }
+
+      const content = msg.serverContent;
+      if (content?.inputTranscription?.text) {
+        this.opts.onInputTranscript(content.inputTranscription.text);
+      }
+      if (content?.outputTranscription?.text) {
+        this.opts.onOutputTranscript(content.outputTranscription.text);
+      }
+      for (const part of content?.modelTurn?.parts ?? []) {
+        if (part?.inlineData?.data && typeof part.inlineData.data === 'string') {
+          this.playChunk(part.inlineData.data);
+        }
+      }
+      if (content?.interrupted) {
+        this.stopPlayback();
+        this.opts.onInterrupted();
+        this.opts.onStatus(this.muted ? 'muted' : 'listening');
+      }
+      if (content?.turnComplete) {
+        this.opts.onTurnComplete();
+        if (this.activeSources.size === 0) {
+          this.isSpeaking = false;
+          this.opts.onStatus(this.muted ? 'muted' : 'listening');
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      if (this.stopped || this.ws !== ws) return;
+      failedThisSocket = true;
+      this.scheduleReconnect('Connexion vocale interrompue.');
+    };
+
+    ws.onclose = () => {
+      if (this.stopped || this.ws !== ws) return;
+      if (!failedThisSocket && !this.hadReady) {
+        this.scheduleReconnect('Connexion vocale interrompue.');
+        return;
+      }
+      if (!failedThisSocket) {
+        this.opts.onStatus('closed');
+        this.cleanup();
+      }
+    };
+  }
+
+  private openSocket(): void {
+    if (this.stopped) return;
+    this.resetSocket();
 
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
     const wsUrl = `${proto}://${window.location.host}/api/live`;
@@ -350,7 +538,20 @@ export class LiveVoiceController {
 
       const pcm16 = downsampleTo16k(channel, this.inputCtx!.sampleRate);
       const base64 = int16ToBase64(pcm16);
-      this.ws.send(JSON.stringify({ type: 'audio', data: base64 }));
+      if (this.transport === 'direct') {
+        this.ws.send(
+          JSON.stringify({
+            realtimeInput: {
+              audio: {
+                data: base64,
+                mimeType: 'audio/pcm;rate=16000',
+              },
+            },
+          })
+        );
+      } else {
+        this.ws.send(JSON.stringify({ type: 'audio', data: base64 }));
+      }
     };
 
     source.connect(processor);
@@ -435,7 +636,7 @@ export class LiveVoiceController {
     if (this.stopped) return;
     this.stopped = true;
     try {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.transport === 'proxy' && this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ type: 'stop' }));
       }
     } catch {

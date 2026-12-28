@@ -1,13 +1,18 @@
 import 'dotenv/config';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import { Modality } from '@google/genai';
 import {
+  ALLOWED_LIVE_VOICES,
   GEMINI_FAST_MODEL,
   GEMINI_MODEL,
+  LIVE_MODEL,
+  buildLiveVoiceSystemInstruction,
   buildSystemInstruction,
   callAnthropicOnce,
   callOpenAIOnce,
   generateGeminiOnce,
   getGeminiClient,
+  getLiveTokenGeminiClient,
   getProviderCatalog,
   TDBG_FOUNDATION_REPLY,
   isAnthropicConfigured,
@@ -225,6 +230,89 @@ app.get('/api/health', (_req, res) => {
 // Live honest model catalog
 app.get('/api/models', (_req, res) => {
   res.json({ models: getProviderCatalog() });
+});
+
+// Ephemeral single-use auth token for direct browser Live Voice sessions (Vercel serverless safe)
+app.post('/api/live/token', async (req, res) => {
+  try {
+    const tokenClient = getLiveTokenGeminiClient();
+    if (!tokenClient) {
+      return res.status(503).json({
+        error: 'Service vocal temporairement indisponible.',
+      });
+    }
+
+    const {
+      voiceName: rawVoice,
+      language = 'fr',
+      history = [],
+      customInstructions = '',
+    } = req.body ?? {};
+
+    const voiceName = ALLOWED_LIVE_VOICES.has(String(rawVoice)) ? String(rawVoice) : 'Zephyr';
+    const systemInstruction = buildLiveVoiceSystemInstruction({
+      language: typeof language === 'string' ? language : 'fr',
+      history: Array.isArray(history) ? history : [],
+      customInstructions: typeof customInstructions === 'string' ? customInstructions : '',
+    });
+
+    const now = Date.now();
+    const expireTime = new Date(now + 30 * 60_000).toISOString();
+    const newSessionExpireTime = new Date(now + 2 * 60_000).toISOString();
+
+    let token: { name?: string };
+    let constrained = true;
+    try {
+      token = await tokenClient.authTokens.create({
+        config: {
+          uses: 1,
+          expireTime,
+          newSessionExpireTime,
+          liveConnectConstraints: {
+            model: LIVE_MODEL,
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName } },
+              },
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              systemInstruction,
+            },
+          },
+        },
+      });
+    } catch (constraintErr) {
+      console.warn('[TDBG Live] Constrained token creation failed, retrying unconstrained:', constraintErr);
+      constrained = false;
+      token = await tokenClient.authTokens.create({
+        config: {
+          uses: 1,
+          expireTime,
+          newSessionExpireTime,
+        },
+      });
+    }
+
+    if (!token?.name) {
+      return res.status(502).json({
+        error: 'Impossible d’ouvrir la session vocale pour le moment.',
+      });
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      token: token.name,
+      model: LIVE_MODEL,
+      voiceName,
+      systemInstruction,
+      apiVersion: 'v1alpha',
+      constrained,
+    });
+  } catch (err) {
+    console.error('[TDBG Live] Token error:', err);
+    res.status(500).json({ error: formatUpstreamError(err) });
+  }
 });
 
 // Extract text/structure from uploaded Office, CSV, or text files

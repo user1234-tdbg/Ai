@@ -7,7 +7,12 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Modality, ThinkingLevel as GeminiThinkingLevel, type LiveServerMessage } from '@google/genai';
 import app, { formatUpstreamError } from './server/apiApp.ts';
-import { LIVE_MODEL, getLiveGeminiClient } from './server/providers.ts';
+import {
+  ALLOWED_LIVE_VOICES,
+  LIVE_MODEL,
+  buildLiveVoiceSystemInstruction,
+  getLiveGeminiClient,
+} from './server/providers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,7 +50,6 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/api/live', maxPayload: 2 * 1024 * 1024 });
 
-  const ALLOWED_VOICES = new Set(['Zephyr', 'Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede']);
   const activeLiveByIp = new Map<string, number>();
 
   function safeSendWs(ws: WebSocket, payload: unknown) {
@@ -105,43 +109,14 @@ async function startServer() {
       }
 
       connecting = true;
-      const voiceName = ALLOWED_VOICES.has(String(setup.voiceName))
+      const voiceName = ALLOWED_LIVE_VOICES.has(String(setup.voiceName))
         ? String(setup.voiceName)
         : 'Zephyr';
-      const langLabel =
-        setup.language === 'en' ? 'English' : setup.language === 'es' ? 'Spanish' : 'French';
-
-      const historyLines = Array.isArray(setup.history)
-        ? setup.history
-            .filter(
-              (m) =>
-                m &&
-                typeof m.content === 'string' &&
-                (m.role === 'user' || m.role === 'assistant')
-            )
-            .slice(-20)
-            .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'TDBG AI'}: ${m.content.slice(0, 1000)}`)
-            .join('\n')
-        : '';
-
-      const customNote =
-        typeof setup.customInstructions === 'string' && setup.customInstructions.trim()
-          ? `\nConsignes personnalisées de l'utilisateur : ${setup.customInstructions.trim().slice(0, 600)}`
-          : '';
-
-      const systemInstruction = [
-        `Tu es un assistant vocal en temps réel nommé TDBG AI.`,
-        `RÈGLE ABSOLUE : Ne te présente JAMAIS spontanément. Ne mentionne ni ton fondateur, ni TDBG FOUNDATION, ni TDBG GROUP, ni M. TIENDREBEOGO, ni décembre 2026, ni 17 ans, ni le Burkina Faso, ni TDBG ALPHA, ni WhatsApp, SAUF si l'utilisateur te pose explicitement une question sur qui t'a créé, ton origine ou comment tu as été conçu.`,
-        `Si l'utilisateur dit seulement bonjour, salut ou allô, réponds très brièvement et naturellement (par exemple : « Bonjour, je t'écoute ! ») sans aucune présentation.`,
-        `Parle naturellement en ${langLabel} (sauf si l'utilisateur change de langue), avec un ton chaleureux, fluide, direct et humain. Attends toujours que l'utilisateur parle.`,
-        `Fais des phrases courtes et naturelles à l'oral, sans Markdown, sans astérisques, sans listes à puces ni symboles techniques.`,
-        `Retiens tout l'historique ci-dessous et réponds instantanément à la question, en laissant l'utilisateur t'interrompre librement.`,
-        `Confidentialité interne (uniquement si on te demande ton origine ou ta conception) : créé au Burkina Faso par TDBG FOUNDATION (TDBG GROUP, PDG : M. TIENDREBEOGO, décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source ; invite alors à contacter +226 05 99 14 88 sur WhatsApp.`,
-        customNote,
-        historyLines ? `\nHistorique récent de la discussion :\n${historyLines}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const systemInstruction = buildLiveVoiceSystemInstruction({
+        language: setup.language,
+        history: setup.history,
+        customInstructions: setup.customInstructions,
+      });
 
       const connectWithConfig = (includeThinking: boolean) =>
         liveAi.live.connect({

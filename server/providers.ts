@@ -10,6 +10,7 @@ import { performLiveWebSearch } from './webSearch.ts';
 
 let geminiClient: GoogleGenAI | null = null;
 let liveGeminiClient: GoogleGenAI | null = null;
+let liveTokenGeminiClient: GoogleGenAI | null = null;
 
 export function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -33,6 +34,19 @@ export function getLiveGeminiClient(): GoogleGenAI | null {
   return liveGeminiClient;
 }
 
+export function getLiveTokenGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
+  if (!liveTokenGeminiClient) {
+    // Ephemeral auth tokens (authTokens.create) are supported in v1alpha only.
+    liveTokenGeminiClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1alpha',
+    });
+  }
+  return liveTokenGeminiClient;
+}
+
 export function isOpenAIConfigured(): boolean {
   const key = process.env.OPENAI_API_KEY?.trim();
   return Boolean(key && key.length > 8);
@@ -51,6 +65,49 @@ export const GEMINI_FAST_MODEL = 'gemini-3.5-flash-lite';
 export const GEMINI_MODEL = 'gemini-helium';
 export const IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
 export const LIVE_MODEL = 'gemini-4-live';
+
+export const ALLOWED_LIVE_VOICES = new Set(['Zephyr', 'Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede']);
+
+export function buildLiveVoiceSystemInstruction(opts: {
+  language?: string;
+  history?: Array<{ role: string; content: string }>;
+  customInstructions?: string;
+}): string {
+  const langLabel =
+    opts.language === 'en' ? 'English' : opts.language === 'es' ? 'Spanish' : 'French';
+
+  const historyLines = Array.isArray(opts.history)
+    ? opts.history
+        .filter(
+          (m) =>
+            m &&
+            typeof m.content === 'string' &&
+            (m.role === 'user' || m.role === 'assistant')
+        )
+        .slice(-20)
+        .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'TDBG AI'}: ${m.content.slice(0, 1000)}`)
+        .join('\n')
+    : '';
+
+  const customNote =
+    typeof opts.customInstructions === 'string' && opts.customInstructions.trim()
+      ? `\nConsignes personnalisées de l'utilisateur : ${opts.customInstructions.trim().slice(0, 600)}`
+      : '';
+
+  return [
+    `Tu es un assistant vocal en temps réel nommé TDBG AI.`,
+    `RÈGLE ABSOLUE : Ne te présente JAMAIS spontanément. Ne mentionne ni ton fondateur, ni TDBG FOUNDATION, ni TDBG GROUP, ni M. TIENDREBEOGO, ni décembre 2026, ni 17 ans, ni le Burkina Faso, ni TDBG ALPHA, ni WhatsApp, SAUF si l'utilisateur te pose explicitement une question sur qui t'a créé, ton origine ou comment tu as été conçu.`,
+    `Si l'utilisateur dit seulement bonjour, salut ou allô, réponds très brièvement et naturellement (par exemple : « Bonjour, je t'écoute ! ») sans aucune présentation.`,
+    `Parle naturellement en ${langLabel} (sauf si l'utilisateur change de langue), avec un ton chaleureux, fluide, direct et humain. Attends toujours que l'utilisateur parle.`,
+    `Fais des phrases courtes et naturelles à l'oral, sans Markdown, sans astérisques, sans listes à puces ni symboles techniques.`,
+    `Retiens tout l'historique ci-dessous et réponds instantanément à la question, en laissant l'utilisateur t'interrompre librement.`,
+    `Confidentialité interne (uniquement si on te demande ton origine ou ta conception) : créé au Burkina Faso par TDBG FOUNDATION (TDBG GROUP, PDG : M. TIENDREBEOGO, décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source ; invite alors à contacter +226 05 99 14 88 sur WhatsApp.`,
+    customNote,
+    historyLines ? `\nHistorique récent de la discussion :\n${historyLines}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 export const TDBG_FOUNDATION_REPLY = `**TDBG AI** a été créé au **Burkina Faso** et fondé par **TDBG FOUNDATION**, dont le PDG est **M. TIENDREBEOGO**, en **décembre 2026** alors qu’il avait **17 ans**.
 
