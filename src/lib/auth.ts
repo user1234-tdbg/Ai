@@ -1,12 +1,15 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   linkWithPopup,
+  linkWithRedirect,
   onAuthStateChanged,
   signInAnonymously,
   signInWithCredential,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -132,10 +135,72 @@ export function initAuth(
   });
 }
 
-export async function googleSignIn(): Promise<{
+function canUseRedirectFallback(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    // Only use redirect on the standalone production domain where /__/auth/* is proxied same-origin
+    // (never inside the AI Studio preview iframe).
+    return (
+      window.location.hostname === 'tdbgai.vercel.app' &&
+      window.self === window.top
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveGoogleRedirectResult(): Promise<{
   account: GoogleAccountInfo;
   accessToken: string | null;
+} | null> {
+  if (!canUseRedirectFallback()) return null;
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    cachedAccessToken = credential?.accessToken ?? null;
+    return {
+      account: userToAccountInfo(result.user),
+      accessToken: cachedAccessToken,
+    };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (
+      code === 'auth/credential-already-in-use' ||
+      code === 'auth/email-already-in-use'
+    ) {
+      const pendingCred = GoogleAuthProvider.credentialFromError(err);
+      if (pendingCred) {
+        const result = await signInWithCredential(auth, pendingCred);
+        const credential = GoogleAuthProvider.credentialFromResult(result);
+        cachedAccessToken = credential?.accessToken ?? null;
+        return {
+          account: userToAccountInfo(result.user),
+          accessToken: cachedAccessToken,
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+export async function googleSignIn(opts?: {
+  onBeforeRedirect?: () => void;
+}): Promise<{
+  account?: GoogleAccountInfo;
+  accessToken?: string | null;
+  redirecting?: boolean;
 }> {
+  const startRedirect = async (): Promise<{ redirecting: true }> => {
+    opts?.onBeforeRedirect?.();
+    if (auth.currentUser?.isAnonymous) {
+      await linkWithRedirect(auth.currentUser, provider);
+    } else {
+      await signInWithRedirect(auth, provider);
+    }
+    return { redirecting: true };
+  };
+
   try {
     isSigningIn = true;
     let result;
@@ -176,6 +241,15 @@ export async function googleSignIn(): Promise<{
       account: userToAccountInfo(result.user),
       accessToken: cachedAccessToken,
     };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    const isPopupFailure =
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment';
+    if (isPopupFailure && canUseRedirectFallback()) {
+      return await startRedirect();
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

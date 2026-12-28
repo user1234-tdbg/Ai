@@ -17,6 +17,7 @@ import {
   googleSignIn,
   googleSignOut,
   initAuth,
+  resolveGoogleRedirectResult,
   type GoogleAccountInfo,
 } from './lib/auth.ts';
 import {
@@ -104,8 +105,27 @@ export default function App() {
   conversationsRef.current = conversations;
   activeConversationIdRef.current = activeConversationId;
 
-  // Listen to Firebase Google Auth state
+  // Listen to Firebase Google Auth state and finish any pending redirect login
   useEffect(() => {
+    void resolveGoogleRedirectResult()
+      .then((res) => {
+        if (res?.account) {
+          setGoogleUser(res.account);
+          setProfile((prev) => ({
+            ...prev,
+            name: res.account.displayName,
+            email: res.account.email,
+            signedIn: true,
+          }));
+          setModal('none');
+        }
+      })
+      .catch((err: any) => {
+        console.error('[TDBG Auth] Redirect error:', err?.code || '', err?.message || err);
+        setAuthError(getAuthErrorMessage(err));
+        setModal('auth');
+      });
+
     const unsubscribe = initAuth((account) => {
       setGoogleUser(account);
       setAuthReady(true);
@@ -416,15 +436,27 @@ export default function App() {
     setIsLoggingIn(true);
     setAuthError(null);
     try {
-      const { account } = await googleSignIn();
-      setGoogleUser(account);
-      setProfile((prev) => ({
-        ...prev,
-        name: account.displayName,
-        email: account.email,
-        signedIn: true,
-      }));
-      setModal('none');
+      const res = await googleSignIn({
+        onBeforeRedirect: () => {
+          // Preserve active guest conversations across the OAuth page redirect
+          if (conversationsRef.current.length > 0) {
+            saveConversations(conversationsRef.current);
+          }
+        },
+      });
+      if (res.redirecting) {
+        return;
+      }
+      if (res.account) {
+        setGoogleUser(res.account);
+        setProfile((prev) => ({
+          ...prev,
+          name: res.account!.displayName,
+          email: res.account!.email,
+          signedIn: true,
+        }));
+        setModal('none');
+      }
     } catch (err: any) {
       console.error('[TDBG Auth] Sign-in error:', err?.code || '', err?.message || err);
       setAuthError(getAuthErrorMessage(err));
