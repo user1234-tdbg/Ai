@@ -13,6 +13,7 @@ import {
 } from './components/Modals.tsx';
 import {
   ensureAnonymousSession,
+  getAuthErrorMessage,
   googleSignIn,
   googleSignOut,
   initAuth,
@@ -424,10 +425,9 @@ export default function App() {
         signedIn: true,
       }));
       setModal('none');
-    } catch {
-      setAuthError(
-        'Connexion annulée ou fenêtre bloquée. Autorisez les pop-ups et réessayez.'
-      );
+    } catch (err: any) {
+      console.error('[TDBG Auth] Sign-in error:', err?.code || '', err?.message || err);
+      setAuthError(getAuthErrorMessage(err));
     } finally {
       setIsLoggingIn(false);
     }

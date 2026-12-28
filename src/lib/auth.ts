@@ -5,6 +5,7 @@ import {
   linkWithPopup,
   onAuthStateChanged,
   signInAnonymously,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -25,6 +26,7 @@ const app = getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConf
 export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
+provider.setCustomParameters({ prompt: 'select_account' });
 for (const scope of SCOPES) {
   provider.addScope(scope);
 }
@@ -41,6 +43,35 @@ export interface GoogleAccountInfo {
   email: string;
   photoURL: string | null;
   isAnonymous?: boolean;
+}
+
+export function getAuthErrorMessage(err: unknown): string {
+  const code = String((err as any)?.code || '');
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'La fenêtre de connexion Google a été fermée avant la fin. Réessayez.';
+    case 'auth/cancelled-popup-request':
+      return 'Une fenêtre de connexion est déjà ouverte. Fermez-la puis réessayez.';
+    case 'auth/popup-blocked':
+      return 'Votre navigateur a bloqué la fenêtre Google. Autorisez les pop-ups pour ce site puis réessayez.';
+    case 'auth/unauthorized-domain':
+      return 'Ce domaine n’est pas encore autorisé pour la connexion Google. Ajoutez-le dans la console Firebase.';
+    case 'auth/network-request-failed':
+      return 'Problème de connexion réseau. Vérifiez votre connexion Internet et réessayez.';
+    case 'auth/operation-not-allowed':
+      return 'La connexion Google est désactivée dans la configuration Firebase.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Ce compte existe déjà avec une autre méthode de connexion.';
+    case 'auth/user-disabled':
+      return 'Ce compte a été désactivé.';
+    case 'auth/internal-error':
+    case 'auth/web-storage-unsupported':
+      return 'Erreur interne du navigateur lors de la connexion Google. Essayez hors navigation privée ou dans Chrome/Safari.';
+    default:
+      return code
+        ? `Connexion Google impossible (${code}). Réessayez dans un instant.`
+        : 'Connexion annulée ou fenêtre bloquée. Autorisez les pop-ups et réessayez.';
+  }
 }
 
 export function userToAccountInfo(user: User): GoogleAccountInfo {
@@ -110,13 +141,26 @@ export async function googleSignIn(): Promise<{
     let result;
     if (auth.currentUser?.isAnonymous) {
       try {
-        // Keep the guest's existing UID & saved conversations when upgrading to Google
+        // Keep the guest's existing UID & saved conversations when upgrading a brand-new account
         result = await linkWithPopup(auth.currentUser, provider);
       } catch (linkErr: any) {
         const code = String(linkErr?.code || '');
         if (
           code === 'auth/credential-already-in-use' ||
           code === 'auth/email-already-in-use'
+        ) {
+          // Reuse the Google OAuth credential directly — avoids opening a 2nd popup that browsers block!
+          const pendingCred = GoogleAuthProvider.credentialFromError(linkErr);
+          if (pendingCred) {
+            result = await signInWithCredential(auth, pendingCred);
+          } else {
+            result = await signInWithPopup(auth, provider);
+          }
+        } else if (
+          code === 'auth/provider-already-linked' ||
+          code === 'auth/user-mismatch' ||
+          code === 'auth/invalid-user-token' ||
+          code === 'auth/user-token-expired'
         ) {
           result = await signInWithPopup(auth, provider);
         } else {

@@ -41,12 +41,16 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '50mb' }));
 
-// Security response headers (keep iframe preview compatibility; SAMEORIGIN is enforced in vercel.json)
+// Security response headers (keep iframe preview & auth popups compatible; SAMEORIGIN is enforced in vercel.json)
 app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '0');
   res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
+  next();
+});
+
+app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   next();
 });
