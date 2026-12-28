@@ -1,11 +1,11 @@
 import type { Attachment } from '../types/tdbg.ts';
 
 const MAX_BYTES = 15 * 1024 * 1024; // 15 MB
-const MAX_IMAGE_DIM = 1500;
+const MAX_IMAGE_DIM = 1280;
 const MAX_LOCAL_TEXT_CHARS = 120_000;
 
 const LOCAL_TEXT_EXT_RE =
-  /\.(txt|md|markdown|csv|tsv|json|xml|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|cc|h|hpp|cs|go|rs|php|rb|sql|yaml|yml|toml|ini|env|log|sh|bash|bat|tex|latex|r|kt|swift)$/i;
+  /\.(txt|md|markdown|csv|tsv|json|xml|svg|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|cc|h|hpp|cs|go|rs|php|rb|sql|yaml|yml|toml|ini|env|log|sh|bash|bat|tex|latex|r|kt|swift)$/i;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -79,33 +79,44 @@ function isHeicFile(mimeType: string, fileName: string): boolean {
 }
 
 /**
- * Downscales and compresses photos client-side (<=1500px, JPEG 0.80) so multi-photo
- * uploads are fast, reliable, crisp for handwritten math, and stay well under body limits.
+ * Downscales and compresses photos client-side (<=1280px, JPEG 0.78) AND generates
+ * a lightweight preview thumbnail in a single decode pass (zero double Base64 reads).
  */
-async function compressImageIfNeeded(
+async function compressImageAndThumb(
   file: File,
-  fallbackBase64: string,
   safeMime: string
-): Promise<{ base64: string; mimeType: string }> {
+): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
   const heic = isHeicFile(file.type, file.name);
   const needsConvert =
     heic ||
-    file.size > 220 * 1024 ||
+    file.size > 180 * 1024 ||
     !/^image\/(jpeg|png|webp|gif)$/i.test(file.type || '');
+
   if (!needsConvert || typeof document === 'undefined') {
-    return { base64: fallbackBase64, mimeType: safeMime };
+    const rawBase64 = await fileToBase64(file);
+    const previewUrl = await buildImageThumbnail(rawBase64, safeMime);
+    return { base64: rawBase64, mimeType: safeMime, previewUrl };
   }
 
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
     let settled = false;
-    const finish = (res: { base64: string; mimeType: string }) => {
+    const finish = (res: { base64: string; mimeType: string; previewUrl: string }) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
       URL.revokeObjectURL(objectUrl);
       resolve(res);
+    };
+    const fallbackToRaw = async () => {
+      try {
+        const rawBase64 = await fileToBase64(file);
+        const previewUrl = await buildImageThumbnail(rawBase64, safeMime);
+        finish({ base64: rawBase64, mimeType: safeMime, previewUrl });
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(`Impossible de lire "${file.name}".`));
+      }
     };
     const fail = (err: Error) => {
       if (settled) return;
@@ -122,34 +133,52 @@ async function compressImageIfNeeded(
           )
         );
       } else {
-        finish({ base64: fallbackBase64, mimeType: safeMime });
+        void fallbackToRaw();
       }
     }, 10000);
 
     img.onload = () => {
       try {
-        const scale = Math.min(
-          1,
-          MAX_IMAGE_DIM / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
-        );
-        const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
-        const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+        const natW = img.naturalWidth || 1;
+        const natH = img.naturalHeight || 1;
+        const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(natW, natH));
+        const width = Math.max(1, Math.round(natW * scale));
+        const height = Math.max(1, Math.round(natH * scale));
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          return finish({ base64: fallbackBase64, mimeType: safeMime });
+          void fallbackToRaw();
+          return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const keepPng = safeMime === 'image/png' && file.size < 220_000;
+        const keepPng = safeMime === 'image/png' && file.size < 200_000;
         const outMime = keepPng ? 'image/png' : 'image/jpeg';
-        const dataUrl = canvas.toDataURL(outMime, keepPng ? undefined : 0.8);
+        const dataUrl = canvas.toDataURL(outMime, keepPng ? undefined : 0.78);
         const commaIdx = dataUrl.indexOf(',');
-        const outBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : fallbackBase64;
-        finish({ base64: outBase64, mimeType: outMime });
+        const outBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+        if (!outBase64) {
+          void fallbackToRaw();
+          return;
+        }
+
+        // Produce preview thumbnail in the same pass without decoding the image a second time
+        let previewUrl = dataUrl;
+        if (Math.max(width, height) > 480 && outBase64.length > 70_000) {
+          const tScale = 480 / Math.max(width, height);
+          const tCanvas = document.createElement('canvas');
+          tCanvas.width = Math.max(1, Math.round(width * tScale));
+          tCanvas.height = Math.max(1, Math.round(height * tScale));
+          const tCtx = tCanvas.getContext('2d');
+          if (tCtx) {
+            tCtx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
+            previewUrl = tCanvas.toDataURL('image/jpeg', 0.66);
+          }
+        }
+        finish({ base64: outBase64, mimeType: outMime, previewUrl });
       } catch {
-        finish({ base64: fallbackBase64, mimeType: safeMime });
+        void fallbackToRaw();
       }
     };
     img.onerror = () => {
@@ -160,7 +189,7 @@ async function compressImageIfNeeded(
           )
         );
       } else {
-        finish({ base64: fallbackBase64, mimeType: safeMime });
+        void fallbackToRaw();
       }
     };
     img.src = objectUrl;
@@ -304,12 +333,13 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   const lowerName = file.name.toLowerCase();
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  // 1. Plain text / CSV / TSV / JSON / Code -> read locally in 0ms (no network error, works offline)
+  // 1. Plain text / CSV / TSV / JSON / SVG / Code -> read locally in 0ms (no network error, works offline)
   const isLocalText =
     LOCAL_TEXT_EXT_RE.test(lowerName) ||
     mimeType.startsWith('text/') ||
     mimeType === 'application/json' ||
-    mimeType === 'application/xml';
+    mimeType === 'application/xml' ||
+    mimeType === 'image/svg+xml';
   if (isLocalText) {
     let rawText = '';
     try {
@@ -342,21 +372,13 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
     );
   }
 
-  const base64 = await fileToBase64(file);
-  const sniffedMime = sniffMimeFromBase64(base64);
-  const effectiveMime =
-    mimeType && mimeType !== 'application/octet-stream'
-      ? mimeType
-      : sniffedMime || mimeType;
-
-  // 3. Images: normalize + compress cleanly for fast, reliable multimodal analysis
+  // 3. Images: compress directly from File + build thumbnail in ONE pass (skips huge raw Base64 read)
   if (
-    effectiveMime.startsWith('image/') ||
+    mimeType.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|heic|heif|avif|bmp)$/i.test(lowerName)
   ) {
-    const initialMime = normalizeImageMime(effectiveMime, file.name);
-    const optimized = await compressImageIfNeeded(file, base64, initialMime);
-    const previewUrl = await buildImageThumbnail(optimized.base64, optimized.mimeType);
+    const initialMime = normalizeImageMime(mimeType, file.name);
+    const optimized = await compressImageAndThumb(file, initialMime);
     return {
       id,
       name: file.name,
@@ -364,6 +386,29 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
       size: file.size,
       kind: 'image',
       dataBase64: optimized.base64,
+      previewUrl: optimized.previewUrl,
+      summary: `Image · ${formatBytes(file.size)}`,
+    };
+  }
+
+  const base64 = await fileToBase64(file);
+  const sniffedMime = sniffMimeFromBase64(base64);
+  const effectiveMime =
+    mimeType && mimeType !== 'application/octet-stream'
+      ? mimeType
+      : sniffedMime || mimeType;
+
+  // Catch extensionless/octet-stream images sniffed from magic bytes
+  if (effectiveMime.startsWith('image/')) {
+    const initialMime = normalizeImageMime(effectiveMime, file.name);
+    const previewUrl = await buildImageThumbnail(base64, initialMime);
+    return {
+      id,
+      name: file.name,
+      mimeType: initialMime,
+      size: file.size,
+      kind: 'image',
+      dataBase64: base64,
       previewUrl,
       summary: `Image · ${formatBytes(file.size)}`,
     };

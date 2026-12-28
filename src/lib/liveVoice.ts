@@ -316,7 +316,11 @@ export class LiveVoiceController {
     if (this.stopped) return;
 
     const apiVersion = tokenData.apiVersion === 'v1beta' ? 'v1beta' : 'v1alpha';
-    const modelName = tokenData.model || 'gemini-4-live';
+    const modelName = tokenData.model;
+    if (!modelName) {
+      this.scheduleReconnect('Service vocal temporairement indisponible.');
+      return;
+    }
     const normalizedModel = modelName.startsWith('models/') ? modelName : `models/${modelName}`;
     const wsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.${apiVersion}.GenerativeService.BidiGenerateContentConstrained?access_token=${encodeURIComponent(tokenData.token)}`;
 

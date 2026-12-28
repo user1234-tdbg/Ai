@@ -216,7 +216,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       return;
     }
     const elapsed = now - lastFlushRef.current;
-    if (elapsed >= 65) {
+    if (elapsed >= 24) {
       commitStreamFlush();
       return;
     }
@@ -224,7 +224,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitStreamFlush();
-      }, Math.max(16, 65 - elapsed));
+      }, Math.max(12, 24 - elapsed));
     }
   };
 
@@ -314,7 +314,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
       const next: Attachment[] = [];
       const failures: string[] = [];
-      const CONCURRENCY = 3;
+      const CONCURRENCY = 4;
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
@@ -511,7 +511,7 @@ export const GauthFusionView = memo(function GauthFusionView({
         const contentType = resp.headers.get('content-type') || '';
         if (!contentType.includes('text/event-stream')) {
           throw new Error(
-            'Le serveur API n’a pas répondu correctement (réponse invalide). Vérifiez le déploiement et la variable GEMINI_API_KEY.'
+            'Le service TDBG AI est temporairement indisponible. Réessayez dans un instant.'
           );
         }
 

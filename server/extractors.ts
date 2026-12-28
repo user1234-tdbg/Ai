@@ -40,14 +40,15 @@ function stripXmlTags(xml: string): string {
 async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheetCount: number; rowCount: number }> {
   const zip = await JSZip.loadAsync(buffer);
 
-  // Load shared strings lookup table
+  // Load shared strings lookup table (strip phonetic <rPh> annotations)
   const sharedStrings: string[] = [];
   const ssFile = zip.files['xl/sharedStrings.xml'];
   if (ssFile) {
     const ssXml = await ssFile.async('string');
     const siMatches = ssXml.match(/<si[\s\S]*?<\/si>/g) || [];
     for (const si of siMatches) {
-      const tMatches = si.match(/<t[^>]*>([\s\S]*?)<\/t>/g) || [];
+      const cleanedSi = si.replace(/<rPh[\s\S]*?<\/rPh>/g, '');
+      const tMatches = cleanedSi.match(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g) || [];
       const joined = tMatches.map((t) => decodeXmlEntities(t.replace(/<[^>]+>/g, ''))).join('');
       sharedStrings.push(joined);
     }
@@ -73,19 +74,29 @@ async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheet
       return na - nb;
     });
 
+  const targetSheets = sheetFiles.slice(0, 25);
+  const sheetXmls = await Promise.all(
+    targetSheets.map((key) => zip.files[key].async('string'))
+  );
+
   const sections: string[] = [];
   let totalRows = 0;
+  let totalChars = 0;
 
-  for (let i = 0; i < Math.min(sheetFiles.length, 25); i++) {
-    const xml = await zip.files[sheetFiles[i]].async('string');
+  for (let i = 0; i < sheetXmls.length; i++) {
+    const xml = sheetXmls[i];
     const rowMatches = xml.match(/<row\b[\s\S]*?<\/row>/g) || [];
     totalRows += rowMatches.length;
 
+    if (totalChars >= MAX_EXTRACTED_CHARS) break;
+
     const lines: string[] = [];
     for (const rowXml of rowMatches.slice(0, 1000)) {
-      const cellMatches = rowXml.match(/<c\b[\s\S]*?<\/c>/g) || [];
+      // Match self-closing empty cells (<c .../>) cleanly so they never swallow subsequent cells
+      const cellMatches = rowXml.match(/<c\b[^>]*\/>|<c\b[^>]*>[\s\S]*?<\/c>/g) || [];
       const values: string[] = [];
       for (const cellXml of cellMatches) {
+        if (cellXml.endsWith('/>')) continue;
         const typeMatch = cellXml.match(/\bt="([^"]+)"/);
         const cellType = typeMatch?.[1] || '';
         const valMatch = cellXml.match(/<v[^>]*>([\s\S]*?)<\/v>/);
@@ -94,7 +105,7 @@ async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheet
           const idx = parseInt(valMatch[1], 10);
           values.push(sharedStrings[idx] ?? '');
         } else if (cellType === 'inlineStr' && inlineBlock) {
-          const tParts = inlineBlock[1].match(/<t[^>]*>([\s\S]*?)<\/t>/g) || [];
+          const tParts = inlineBlock[1].match(/<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g) || [];
           const joined = tParts
             .map((t) => decodeXmlEntities(t.replace(/<[^>]+>/g, '')))
             .join('');
@@ -104,7 +115,11 @@ async function extractXlsxWithZip(buffer: Buffer): Promise<{ text: string; sheet
         }
       }
       const line = values.join(' | ').trim();
-      if (line) lines.push(line);
+      if (line) {
+        lines.push(line);
+        totalChars += line.length + 1;
+        if (totalChars >= MAX_EXTRACTED_CHARS) break;
+      }
     }
 
     const title = sheetNames[i] || `Feuille ${i + 1}`;
@@ -233,13 +248,21 @@ export async function extractFileContent(opts: {
           return na - nb;
         });
 
+      const targetSlides = slideFiles.slice(0, 120);
+      const slideXmls = await Promise.all(
+        targetSlides.map((file) => zip.files[file].async('string'))
+      );
+
       const slides: string[] = [];
-      for (const file of slideFiles.slice(0, 120)) {
-        const xml = await zip.files[file].async('string');
-        const cleaned = stripXmlTags(xml);
+      let totalChars = 0;
+      for (let i = 0; i < targetSlides.length; i++) {
+        const file = targetSlides[i];
+        const cleaned = stripXmlTags(slideXmls[i]);
         const num = file.match(/(\d+)/)?.[1] || '?';
         if (cleaned) {
           slides.push(`### Diapositive ${num}\n${cleaned}`);
+          totalChars += cleaned.length + 20;
+          if (totalChars >= MAX_EXTRACTED_CHARS) break;
         }
       }
 
@@ -253,6 +276,21 @@ export async function extractFileContent(opts: {
         `Impossible de lire la présentation PowerPoint "${opts.name}" (fichier endommagé ou protégé).`
       );
     }
+  }
+
+  // Reject unrecognized binary files cleanly instead of feeding gibberish to the model
+  const sample = buffer.subarray(0, Math.min(buffer.length, 4096));
+  let nonTextBytes = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const b = sample[i];
+    if (b === 0 || (b < 0x09) || (b > 0x0d && b < 0x20)) {
+      nonTextBytes++;
+    }
+  }
+  if (sample.length > 0 && nonTextBytes / sample.length > 0.1) {
+    throw new UserFacingFileError(
+      `Le format binaire de "${opts.name}" n'est pas lisible directement. Envoyez un PDF, une image, un document Office (.docx/.xlsx/.pptx) ou un fichier texte.`
+    );
   }
 
   // Plain text / code / markdown / json

@@ -41,38 +41,95 @@ app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '50mb' }));
 
-// Lightweight per-IP sliding window rate limiter for API routes
+// Security response headers (keep iframe preview compatibility; SAMEORIGIN is enforced in vercel.json)
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('X-XSS-Protection', '0');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=(self)');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  next();
+});
+
+// Origin validation for state-changing / quota-consuming POST /api/* calls
+function isAllowedOrigin(originHeader: string, req: Request): boolean {
+  let originUrl: URL;
+  try {
+    originUrl = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  const hostname = originUrl.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+  if (hostname === 'tdbgai.vercel.app') return true;
+
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .split(':')[0];
+  const rawHost = String(req.headers.host || '').trim().toLowerCase().split(':')[0];
+  if (forwardedHost && hostname === forwardedHost) return true;
+  if (rawHost && hostname === rawHost) return true;
+
+  return false;
+}
+
+function apiOriginGuard(req: Request, res: Response, next: NextFunction) {
+  if (req.method !== 'POST') return next();
+  const origin = req.headers.origin;
+  if (!origin || typeof origin !== 'string') return next();
+  if (!isAllowedOrigin(origin, req)) {
+    return res.status(403).json({ error: 'Requête non autorisée.' });
+  }
+  next();
+}
+
+// Per-IP + per-route-tier sliding window rate limiter for API routes
 const rateBucket = new Map<string, number[]>();
 const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_REQUESTS = 120;
+const RATE_MAX_GENERAL = 80;
+const RATE_MAX_HEAVY = 18;
+const RATE_MAX_LIVE_TOKEN = 12;
+
+function getRateTier(path: string): { tier: string; limit: number } | null {
+  if (path === '/models' || path === '/health') return null;
+  if (path === '/live/token') return { tier: 'live', limit: RATE_MAX_LIVE_TOKEN };
+  if (path === '/omni/image' || path === '/image/concept' || path === '/fusion') {
+    return { tier: 'heavy', limit: RATE_MAX_HEAVY };
+  }
+  return { tier: 'general', limit: RATE_MAX_GENERAL };
+}
 
 // Periodically evict expired entries so rateBucket never grows unbounded
 const rateCleanupTimer = setInterval(() => {
   const cutoff = Date.now() - RATE_WINDOW_MS;
-  for (const [ip, times] of rateBucket.entries()) {
+  for (const [key, times] of rateBucket.entries()) {
     const active = times.filter((t) => t > cutoff);
-    if (active.length === 0) rateBucket.delete(ip);
-    else if (active.length !== times.length) rateBucket.set(ip, active);
+    if (active.length === 0) rateBucket.delete(key);
+    else if (active.length !== times.length) rateBucket.set(key, active);
   }
 }, 5 * 60_000);
 rateCleanupTimer.unref?.();
 
 function apiRateLimit(req: Request, res: Response, next: NextFunction) {
-  if (req.path === '/models' || req.path === '/health') return next();
+  const cfg = getRateTier(req.path);
+  if (!cfg) return next();
   const ip = req.ip || req.socket.remoteAddress || 'local';
+  const bucketKey = `${ip}:${cfg.tier}`;
   const now = Date.now();
-  const timestamps = (rateBucket.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (timestamps.length >= RATE_MAX_REQUESTS) {
+  const timestamps = (rateBucket.get(bucketKey) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (timestamps.length >= cfg.limit) {
     return res.status(429).json({
       error: 'Limite temporaire de requêtes atteinte. Patientez quelques secondes avant de réessayer.',
     });
   }
   timestamps.push(now);
-  rateBucket.set(ip, timestamps);
+  rateBucket.set(bucketKey, timestamps);
   next();
 }
 
-app.use('/api', apiRateLimit);
+app.use('/api', apiOriginGuard, apiRateLimit);
 
 function writeSSE(res: Response, event: string, data: unknown) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -644,7 +701,7 @@ app.post('/api/fusion', async (req, res) => {
   }
 
   if (tasks.length === 0) {
-    writeSSE(res, 'error', { error: 'Aucun fournisseur IA n’est configuré côté serveur.' });
+    writeSSE(res, 'error', { error: 'Service temporairement indisponible. Veuillez réessayer.' });
     return res.end();
   }
 
@@ -656,7 +713,6 @@ app.post('/api/fusion', async (req, res) => {
       providerLabel: t.providerLabel,
       angle: t.angle,
     })),
-    multiProviderLive: isOpenAIConfigured() || isAnthropicConfigured(),
   });
 
   const collectedSources: { url: string; title?: string }[] = [];
@@ -927,32 +983,25 @@ app.post('/api/image/concept', async (req, res) => {
         ? 'precise scientific textbook diagram with labeled arrows, clean typography, and balanced white/slate grid'
         : 'crisp modern architecture/system infographic diagram with neat boxes, curved connectors, and legible sans-serif labels';
 
-    const interaction = await ai.interactions.create({
-      model: GEMINI_FAST_MODEL,
-      input: `Design a ${styleDesc} SVG for: "${prompt.trim().slice(0, 600)}". Return ONLY a valid standalone SVG element starting with <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500"> and ending with </svg>. No markdown fences, no scripts, no external links, no foreignObject.`,
-      system_instruction: 'You are a master vector designer. Produce crisp, well-spaced, publication-grade SVG diagrams using clean fonts (Arial, sans-serif), generous padding, and high contrast. Never emit <script>, event handlers, or external URLs.',
-      generation_config: { thinking_level: 'low' },
-      store: false,
-    });
+    const diagramPrompt = `Design a compact, fast ${styleDesc} SVG for: "${prompt.trim().slice(0, 600)}". Keep 10-20 crisp shapes (under 3600 chars). Return ONLY a valid standalone XML <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">...</svg>. No markdown fences, no comments, no scripts, no external links, no foreignObject, no bare "&" (use "and" or "&amp;").`;
 
-    let svg = (interaction.output_text || '').trim();
-    // Strip markdown fences if any
-    svg = svg.replace(/^```(?:svg|xml)?\s*/i, '').replace(/\s*```$/i, '').trim();
-    const match = svg.match(/<svg[\s\S]*<\/svg>/i);
-    if (!match) {
-      return res.status(422).json({ error: 'Le visuel vectoriel généré est incomplet. Reformulez votre description.' });
+    let svg: string | null = null;
+    for (let attempt = 0; attempt < 2 && !svg; attempt++) {
+      const interaction = await ai.interactions.create({
+        model: GEMINI_FAST_MODEL,
+        input:
+          attempt === 0
+            ? diagramPrompt
+            : `${diagramPrompt}\n\nIMPORTANT: Previous SVG had malformed XML. Emit a simpler, strictly balanced SVG with 8-14 clean shapes.`,
+        system_instruction: 'You are a fast master vector designer. Produce crisp, well-spaced, strictly valid XML SVG diagrams using Arial/sans-serif fonts and high contrast. Never emit <script>, comments, event handlers, or external URLs.',
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      svg = extractValidSvg(interaction.output_text || '', 800, 500);
     }
-    svg = match[0];
 
-    // Strict sanitization before returning for safe data-URI <img> display
-    svg = svg
-      .replace(/<script[\s\S]*?<\/script>/gi, '')
-      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-      .replace(/\son\w+\s*=\s*["'][^"']*["']/gi, '')
-      .replace(/(?:xlink:)?href\s*=\s*["'](?:javascript:|https?:|data:(?!image\/png|image\/jpeg))[^"']*["']/gi, '');
-
-    if (!/xmlns=/i.test(svg)) {
-      svg = svg.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    if (!svg) {
+      return res.status(422).json({ error: 'Le visuel vectoriel généré est incomplet. Reformulez votre description.' });
     }
 
     res.json({ svg });
@@ -982,7 +1031,8 @@ function dedupeTagAttributes(svg: string): string {
 
 function isSvgWellFormed(svg: string): boolean {
   if (!/<svg\b[^>]*>[\s\S]*<\/svg>\s*$/i.test(svg)) return false;
-  const tagRegex = /<\/?([a-zA-Z][\w:-]*)(?:\s[^<>]*)?\/?>/g;
+  // Respect quoted attribute values so characters like ">" inside attributes never break parsing
+  const tagRegex = /<\/?([a-zA-Z][\w:-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\/?>/g;
   const stack: string[] = [];
   let m: RegExpExecArray | null;
   while ((m = tagRegex.exec(svg)) !== null) {
@@ -1005,6 +1055,8 @@ function repairSvgMarkup(rawSvg: string, w: number, h: number): string {
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
     .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/url\(\s*['"]?(?:https?:|javascript:|data:image\/svg)[^)]*\)/gi, 'none')
     .replace(/(?:xlink:)?href\s*=\s*["'](?:javascript:|https?:|data:(?!image\/png|image\/jpeg))[^"']*["']/gi, '');
 
   // Convert common HTML entities not allowed in strict XML SVG
@@ -1120,26 +1172,37 @@ app.post('/api/omni/image', async (req, res) => {
     const safeRatio = ratioDims[String(aspectRatio)] ? String(aspectRatio) : '1:1';
     const { w, h } = ratioDims[safeRatio];
 
+    const rawRefMime =
+      hasRef && typeof referenceImage.mimeType === 'string'
+        ? referenceImage.mimeType.toLowerCase()
+        : '';
+    const normRefMime =
+      rawRefMime === 'image/jpg' || rawRefMime === 'image/pjpeg'
+        ? 'image/jpeg'
+        : rawRefMime;
+    const supportedRefImage =
+      hasRef &&
+      (normRefMime === 'image/png' ||
+        normRefMime === 'image/jpeg' ||
+        normRefMime === 'image/webp' ||
+        normRefMime === 'image/gif');
+
     const designBrief = `Create a vivid, modern, full-bleed SVG illustration for: "${
       cleanPrompt || 'Reinterpret and elevate the attached image with cinematic lighting'
     }".
 Canvas: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">...</svg>.
 Rules:
-- Keep it compact and fast (12-24 clean vector shapes/layers, under 4500 chars total, NO comments).
-- Rich multi-stop <linearGradient>/<radialGradient>, crisp silhouette, depth layers (sky/background, midground, focal subject, foreground).
+- Fast and compact: 10-18 clean vector shapes/layers, under 3200 chars total, NO comments.
+- Rich multi-stop <linearGradient>/<radialGradient>, crisp silhouette, clear depth (background, midground, focal subject).
 - STRICT VALID XML: never write bare "&" (use "and" or "&amp;"), never duplicate attributes on a tag, close every tag properly, quote every attribute with double quotes.
 - Output ONLY raw <svg>...</svg>. No markdown fences, no commentary, no <script>, no <foreignObject>, no external URLs.`;
 
-    const input: any = hasRef
+    const input: any = supportedRefImage
       ? [
           {
             type: 'image',
             data: referenceImage.dataBase64,
-            mime_type:
-              typeof referenceImage.mimeType === 'string' &&
-              referenceImage.mimeType.startsWith('image/')
-                ? referenceImage.mimeType
-                : 'image/png',
+            mime_type: normRefMime,
           },
           { type: 'text', text: designBrief },
         ]
@@ -1152,7 +1215,7 @@ Rules:
         input:
           attempt === 0
             ? input
-            : `${designBrief}\n\nIMPORTANT: The previous output had malformed XML. Return a simpler, 100% strictly balanced <svg>...</svg> with 10-16 clean shapes and NO nested mistakes.`,
+            : `${designBrief}\n\nIMPORTANT: The previous output had malformed XML. Return a simpler, 100% strictly balanced <svg>...</svg> with 8-12 clean shapes and NO nested mistakes.`,
         system_instruction:
           'You are a fast expert digital illustrator. Return ONLY a compact, strictly valid XML standalone <svg> with rich gradients, depth, and clean forms. Never include comments, duplicate attributes, unescaped &, scripts, or external URLs.',
         generation_config: { thinking_level: 'minimal' },
@@ -1183,5 +1246,24 @@ Rules:
   }
 });
 
+
+// Global error handler — never expose stack traces, parser internals, or file paths
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  if (res.headersSent) return;
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    return res.status(413).json({
+      error: 'Les fichiers joints sont trop volumineux au total. Réduisez la taille des pièces jointes.',
+    });
+  }
+  if (err?.type === 'entity.parse.failed' || (err instanceof SyntaxError && 'body' in err)) {
+    return res.status(400).json({
+      error: 'Format de requête invalide.',
+    });
+  }
+  console.error('[TDBG API] Unhandled error:', err?.message || err);
+  return res.status(500).json({
+    error: 'Une erreur interne est survenue. Veuillez réessayer dans un instant.',
+  });
+});
 
 export default app;

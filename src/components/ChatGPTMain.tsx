@@ -537,20 +537,25 @@ const ChatMessageList = memo(function ChatMessageList({
 
                 {msg.sources && msg.sources.length > 0 && (
                   <div className="mt-3 flex flex-wrap gap-2 text-xs">
-                    {msg.sources.map((src) => (
-                      <a
-                        key={src.url}
-                        href={src.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[#5D5D5D] transition-colors hover:bg-black/5 hover:text-[#0D0D0D] dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-white/8 dark:hover:text-[#ECECEC]"
-                      >
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                        <span className="truncate">
-                          {src.title || src.url.replace(/^https?:\/\//, '')}
-                        </span>
-                      </a>
-                    ))}
+                    {msg.sources
+                      .filter((src) => typeof src?.url === 'string' && /^https?:\/\//i.test(src.url.trim()))
+                      .map((src) => {
+                        const safeUrl = src.url.trim();
+                        return (
+                          <a
+                            key={safeUrl}
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex max-w-[240px] items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[#5D5D5D] transition-colors hover:bg-black/5 hover:text-[#0D0D0D] dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-white/8 dark:hover:text-[#ECECEC]"
+                          >
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {src.title || safeUrl.replace(/^https?:\/\//, '')}
+                            </span>
+                          </a>
+                        );
+                      })}
                   </div>
                 )}
 
@@ -818,7 +823,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
       const next: Attachment[] = [];
       const failures: string[] = [];
-      const CONCURRENCY = 3;
+      const CONCURRENCY = 4;
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
         const results = await Promise.allSettled(
@@ -1042,6 +1047,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           ? 'Analyse parallèle en cours…'
           : '',
     };
+    lastFlushRef.current = 0;
     bufRef.current = startState;
     setLiveStream(startState);
 
@@ -1240,7 +1246,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             const contentType = resp.headers.get('content-type') || '';
             if (!contentType.includes('text/event-stream')) {
               throw new Error(
-                'Le serveur API n’a pas répondu correctement (réponse invalide). Vérifiez le déploiement et la variable GEMINI_API_KEY.'
+                'Le service TDBG AI est temporairement indisponible. Réessayez dans un instant.'
               );
             }
             await consumeSSE(resp, (event, data) => {

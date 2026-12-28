@@ -132,6 +132,9 @@ export default defineConfig(() => {
         katex: path.resolve(__dirname, 'node_modules/katex'),
       },
     },
+    build: {
+      sourcemap: false,
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
