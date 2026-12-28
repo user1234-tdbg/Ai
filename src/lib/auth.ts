@@ -2,7 +2,9 @@ import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   signOut,
   type User,
@@ -30,21 +32,60 @@ for (const scope of SCOPES) {
 // Keep access token strictly in memory (never in localStorage/sessionStorage)
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
+let anonymousDisabled = false;
+let pendingAnonPromise: Promise<GoogleAccountInfo | null> | null = null;
 
 export interface GoogleAccountInfo {
   uid: string;
   displayName: string;
   email: string;
   photoURL: string | null;
+  isAnonymous?: boolean;
 }
 
 export function userToAccountInfo(user: User): GoogleAccountInfo {
+  if (user.isAnonymous) {
+    return {
+      uid: user.uid,
+      displayName: 'Invité',
+      email: '',
+      photoURL: null,
+      isAnonymous: true,
+    };
+  }
   return {
     uid: user.uid,
     displayName: user.displayName || user.email?.split('@')[0] || 'Utilisateur',
     email: user.email || '',
     photoURL: user.photoURL || null,
+    isAnonymous: false,
   };
+}
+
+export async function ensureAnonymousSession(): Promise<GoogleAccountInfo | null> {
+  if (auth.currentUser) {
+    return userToAccountInfo(auth.currentUser);
+  }
+  if (anonymousDisabled || isSigningIn) return null;
+  if (pendingAnonPromise) return pendingAnonPromise;
+
+  pendingAnonPromise = signInAnonymously(auth)
+    .then((cred) => userToAccountInfo(cred.user))
+    .catch((err: any) => {
+      const code = String(err?.code || '');
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        anonymousDisabled = true;
+      }
+      return null;
+    })
+    .finally(() => {
+      pendingAnonPromise = null;
+    });
+
+  return pendingAnonPromise;
 }
 
 export function initAuth(
@@ -66,7 +107,25 @@ export async function googleSignIn(): Promise<{
 }> {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    let result;
+    if (auth.currentUser?.isAnonymous) {
+      try {
+        // Keep the guest's existing UID & saved conversations when upgrading to Google
+        result = await linkWithPopup(auth.currentUser, provider);
+      } catch (linkErr: any) {
+        const code = String(linkErr?.code || '');
+        if (
+          code === 'auth/credential-already-in-use' ||
+          code === 'auth/email-already-in-use'
+        ) {
+          result = await signInWithPopup(auth, provider);
+        } else {
+          throw linkErr;
+        }
+      }
+    } else {
+      result = await signInWithPopup(auth, provider);
+    }
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedAccessToken = credential?.accessToken ?? null;
     return {

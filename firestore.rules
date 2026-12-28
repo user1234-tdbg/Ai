@@ -25,6 +25,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isAnonymousUser() {
+      return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
     function isValidId(id) {
       return id is string
         && id.size() >= 1
@@ -33,14 +37,16 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+      return isSignedIn()
+        && request.auth.uid == userId
+        && (request.auth.token.email_verified == true || isAnonymousUser());
     }
 
     // --- Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'email', 'photoURL',
+          'uid', 'displayName', 'email', 'photoURL', 'isAnonymous',
           'locale', 'timezone', 'deviceType',
           'language', 'theme', 'customInstructions', 'memoryEnabled', 'memoryFacts', 'lastMode',
           'totalMessages', 'totalImages', 'totalConversations',
@@ -50,6 +56,7 @@ service cloud.firestore {
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
         && data.email is string && data.email.size() <= 254
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && (!('isAnonymous' in data) || data.isAnonymous is bool)
         && (!('locale' in data) || (data.locale is string && data.locale.size() <= 32))
         && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
         && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']))
@@ -185,7 +192,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'email', 'photoURL',
+          'displayName', 'email', 'photoURL', 'isAnonymous',
           'locale', 'timezone', 'deviceType',
           'language', 'theme', 'customInstructions', 'memoryEnabled', 'memoryFacts', 'lastMode',
           'totalMessages', 'totalImages', 'totalConversations',

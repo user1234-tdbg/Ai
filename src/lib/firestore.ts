@@ -399,6 +399,7 @@ export async function ensureUserProfile(
         uid,
         displayName,
         email,
+        isAnonymous: Boolean(account.isAnonymous),
         locale,
         timezone,
         deviceType,
@@ -424,6 +425,7 @@ export async function ensureUserProfile(
       const patch: Record<string, unknown> = {
         displayName,
         email,
+        isAnonymous: Boolean(account.isAnonymous),
         locale,
         timezone,
         deviceType,

@@ -27,6 +27,10 @@
           "maxLength": 1000,
           "description": "Optional profile avatar URL."
         },
+        "isAnonymous": {
+          "type": "boolean",
+          "description": "True when the user is chatting as an anonymous guest without Google sign-in."
+        },
         "locale": {
           "type": "string",
           "maxLength": 32,

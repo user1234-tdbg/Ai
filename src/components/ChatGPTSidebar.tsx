@@ -493,7 +493,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
 
         {/* Bottom User Section (exact ChatGPT logged-out CTA or signed-in Google account) */}
         <div className="relative shrink-0 p-2.5">
-          {!googleUser ? (
+          {!googleUser || googleUser.isAnonymous ? (
             <div className="rounded-2xl border border-black/10 bg-white p-3.5 dark:border-white/10 dark:bg-[#212121]">
               <p className="text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
                 Enregistrez votre profil

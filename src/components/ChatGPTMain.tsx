@@ -1611,7 +1611,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
   const handleCreateShareLink = async (messagesOverride?: ChatMessage[]) => {
     const msgsToShare = messagesOverride ?? shareMessages;
-    if (!googleUser?.uid || msgsToShare.length === 0 || shareLinkLoading) return;
+    if (!googleUser?.uid || googleUser.isAnonymous || msgsToShare.length === 0 || shareLinkLoading) return;
     setShareLinkLoading(true);
     setShareLinkError(null);
     try {
@@ -2277,7 +2277,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               <span className="hidden sm:inline">{shareCopied ? 'Copié' : 'Partager'}</span>
             </button>
           )}
-          {!googleUser && (
+          {(!googleUser || googleUser.isAnonymous) && (
             <>
               <button
                 type="button"
@@ -2318,9 +2318,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 : activeMode === 'developer'
                 ? 'TDBG Code · Que construisons-nous ?'
                 : (() => {
-                    const firstName = googleUser
-                      ? extractFirstName(googleUser.displayName, googleUser.email)
-                      : null;
+                    const firstName =
+                      googleUser && !googleUser.isAnonymous
+                        ? extractFirstName(googleUser.displayName, googleUser.email)
+                        : null;
                     const greetingsWithName = [
                       `Bonjour ${firstName}, comment puis-je vous aider ?`,
                       `Quelle aventure aujourd’hui, ${firstName} ?`,
@@ -2490,7 +2491,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         open={shareModalOpen}
         title={conversation?.title || shareMessages[0]?.content?.slice(0, 48) || 'Conversation TDBG AI'}
         messageCount={shareMessages.length}
-        signedIn={Boolean(googleUser)}
+        signedIn={Boolean(googleUser && !googleUser.isAnonymous)}
         shareUrl={shareLinkUrl}
         loading={shareLinkLoading}
         error={shareLinkError}

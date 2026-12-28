@@ -12,6 +12,7 @@ import {
   SettingsModal,
 } from './components/Modals.tsx';
 import {
+  ensureAnonymousSession,
   googleSignIn,
   googleSignOut,
   initAuth,
@@ -107,7 +108,7 @@ export default function App() {
     const unsubscribe = initAuth((account) => {
       setGoogleUser(account);
       setAuthReady(true);
-      if (account) {
+      if (account && !account.isAnonymous) {
         setProfile((prev) => ({
           ...prev,
           name: account.displayName,
@@ -294,10 +295,15 @@ export default function App() {
         const nextCloudIds = new Set(cloudItems.map((c) => c.id));
         cloudConvIdsRef.current = nextCloudIds;
 
-        // One-time migration of all pre-existing local anonymous chats on first login
+        // One-time migration of all pre-existing local/in-memory guest chats on first auth session
         if (migratedForUidRef.current !== uid) {
           migratedForUidRef.current = uid;
-          const localDrafts = loadConversations();
+          const byId = new Map<string, Conversation>();
+          for (const c of loadConversations()) byId.set(c.id, c);
+          for (const c of conversationsRef.current) {
+            if (c.messages.length > 0) byId.set(c.id, c);
+          }
+          const localDrafts = Array.from(byId.values());
           if (localDrafts.length > 0) {
             void readyPromise.then(() =>
               migrateLocalConversationsToCloud(uid, localDrafts, nextCloudIds).then(() => {
@@ -489,6 +495,9 @@ export default function App() {
           })
           .catch(() => {});
         convWriteQueueRef.current.set(convId, nextChain);
+      } else if (mergedToSave.messages.length > 0) {
+        // Silently create an isolated anonymous Firebase session so guest chats are saved too
+        void ensureAnonymousSession();
       }
     },
     []
