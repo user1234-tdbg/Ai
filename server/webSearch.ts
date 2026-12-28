@@ -14,7 +14,9 @@ export interface LiveSearchResponse {
   results: WebSearchResult[];
 }
 
-const SEARCH_TIMEOUT_MS = 2800;
+const SEARCH_TIMEOUT_MS = 1600;
+const SEARCH_CACHE_TTL_MS = 90_000;
+const searchCache = new Map<string, { expiresAt: number; value: LiveSearchResponse }>();
 
 function decodeXmlEntities(raw: string): string {
   return raw
@@ -131,7 +133,7 @@ async function searchWikipedia(query: string, lang: string): Promise<WebSearchRe
   let topExtract = '';
   try {
     const extUrl = `https://${host}/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=4&format=json&titles=${encodeURIComponent(hits[0].title)}`;
-    const extResp = await fetchWithTimeout(extUrl, 1800);
+    const extResp = await fetchWithTimeout(extUrl, 900);
     if (extResp.ok) {
       const extData = (await extResp.json()) as {
         query?: { pages?: Record<string, { extract?: string }> };
@@ -165,6 +167,12 @@ export async function performLiveWebSearch(
   }
 
   const normalizedLang = lang.startsWith('en') ? 'en' : lang.startsWith('es') ? 'es' : 'fr';
+  const cacheKey = `${normalizedLang}:${query.toLowerCase()}`;
+  const cached = searchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
+  }
+
   const [newsRes, wikiRes] = await Promise.allSettled([
     searchGoogleNewsRss(query, normalizedLang),
     searchWikipedia(query, normalizedLang),
@@ -201,5 +209,13 @@ export async function performLiveWebSearch(
         ].join('\n')
       : '';
 
-  return { contextText, sources, results: combined };
+  const response: LiveSearchResponse = { contextText, sources, results: combined };
+  if (combined.length > 0) {
+    if (searchCache.size >= 80) {
+      const oldestKey = searchCache.keys().next().value;
+      if (oldestKey) searchCache.delete(oldestKey);
+    }
+    searchCache.set(cacheKey, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, value: response });
+  }
+  return response;
 }

@@ -380,18 +380,18 @@ export function buildGeminiInputBlocks(
   messages: NormalizedMessage[],
   attachments: NormalizedAttachment[]
 ): any {
-  const trimmed = messages.slice(-120);
+  const trimmed = messages.slice(-40);
   const contentBlocks: any[] = [];
 
-  // Format full conversation context cleanly so the assistant retains every turn until switching chats
+  // Format recent conversation context cleanly to keep time-to-first-token fast while preserving continuity
   if (trimmed.length > 1) {
     const prior = trimmed.slice(0, -1);
-    const MAX_HISTORY_CHARS = 160_000;
+    const MAX_HISTORY_CHARS = 64_000;
     const kept: string[] = [];
     let totalChars = 0;
     for (let i = prior.length - 1; i >= 0; i--) {
       const m = prior[i];
-      const entry = `${i + 1}. ${m.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${m.content.slice(0, 10000)}`;
+      const entry = `${i + 1}. ${m.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${m.content.slice(0, 6000)}`;
       if (totalChars + entry.length > MAX_HISTORY_CHARS && kept.length > 0) break;
       kept.push(entry);
       totalChars += entry.length;
@@ -555,7 +555,7 @@ export async function streamGeminiResponse(opts: {
         }
       }
       if (i < attempts.length - 1 && !opts.signal?.aborted) {
-        await sleep(100);
+        await sleep(50);
       }
     }
 

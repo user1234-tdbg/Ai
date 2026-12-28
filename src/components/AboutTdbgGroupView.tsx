@@ -23,8 +23,7 @@ interface AboutTdbgGroupViewProps {
   onStartChat: () => void;
 }
 
-const APP_DISPLAY_DOMAIN = 'TDBG-AI.com';
-const APP_PUBLIC_URL = typeof window !== 'undefined' ? window.location.origin : '';
+const APP_PUBLIC_URL = 'https://tdbgai.vercel.app/';
 const WHATSAPP_DISPLAY = '+226 05 99 14 88';
 const WHATSAPP_URL = 'https://wa.me/22605991488';
 
@@ -250,7 +249,7 @@ export const AboutTdbgGroupView = React.memo(function AboutTdbgGroupView({
                 rel="noopener noreferrer"
                 className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-[#0D0D0D] underline decoration-black/25 underline-offset-2 hover:decoration-black dark:text-[#ECECEC] dark:decoration-white/25 dark:hover:decoration-white"
               >
-                {APP_DISPLAY_DOMAIN}
+                {APP_PUBLIC_URL}
               </a>
               <button
                 type="button"

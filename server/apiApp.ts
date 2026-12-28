@@ -76,6 +76,7 @@ app.use('/api', apiRateLimit);
 
 function writeSSE(res: Response, event: string, data: unknown) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  (res as Response & { flush?: () => void }).flush?.();
 }
 
 function sanitizeMessages(raw: unknown): NormalizedMessage[] {
