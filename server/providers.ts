@@ -667,10 +667,10 @@ export async function streamGeminiResponse(opts: {
     sysInstruction: string,
     useNativeSearchTool: boolean
   ): Promise<string> => {
-    const primaryLevel: ThinkingLevel = opts.thinkingLevel || 'medium';
+    const primaryLevel: ThinkingLevel = opts.thinkingLevel || 'minimal';
     const attempts: Array<{ model: string; level: ThinkingLevel; nativeSearch: boolean; timeoutMs?: number }> =
       useNativeSearchTool
-        ? [{ model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: true, timeoutMs: 4500 }]
+        ? [{ model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: true, timeoutMs: 3500 }]
         : [
             { model: chosenModel, level: primaryLevel, nativeSearch: false },
             { model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: false },

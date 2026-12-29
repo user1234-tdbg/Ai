@@ -105,6 +105,12 @@
     }
   }
 
+  .tdbg-scroll-pane {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    contain: layout style;
+  }
+
   /* Minimal ChatGPT-style scrollbars */
   ::-webkit-scrollbar {
     width: 8px;

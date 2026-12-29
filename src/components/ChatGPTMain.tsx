@@ -829,7 +829,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       return;
     }
     const elapsed = now - lastFlushRef.current;
-    if (elapsed >= 24) {
+    if (elapsed >= 45) {
       commitFlush();
       return;
     }
@@ -837,7 +837,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitFlush();
-      }, Math.max(12, 24 - elapsed));
+      }, Math.max(16, 45 - elapsed));
     }
   };
 
@@ -2007,10 +2007,14 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
   const isEmpty = localMessages.length === 0 && !liveStream;
 
-  const renderComposer = (showCompanion = false, companionSize: 'sm' | 'md' | 'lg' = 'sm') => (
+  const renderComposer = (
+    showCompanion = false,
+    companionSize: 'sm' | 'md' | 'lg' = 'sm',
+    translucentCompanion = false
+  ) => (
     <div className="mx-auto w-full max-w-[768px]">
       {showCompanion && (
-        <div className="mb-1 flex flex-col items-center justify-center">
+        <div className="pointer-events-none mb-1 flex flex-col items-center justify-center bg-transparent">
           {!isEmpty && showScrollBottom && (
             <button
               type="button"
@@ -2026,18 +2030,29 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               }}
               aria-label="Descendre en bas"
               title="Descendre en bas"
-              className="mb-1 inline-flex h-8 w-8 touch-manipulation items-center justify-center rounded-full border border-black/10 bg-white text-[#0D0D0D] shadow-sm transition-colors hover:bg-[#F4F4F4] dark:border-white/12 dark:bg-[#2F2F2F] dark:text-[#ECECEC] dark:hover:bg-[#3A3A3A]"
+              className="pointer-events-auto mb-1 inline-flex h-8 w-8 touch-manipulation items-center justify-center rounded-full border border-black/10 bg-white/92 text-[#0D0D0D] shadow-sm transition-colors hover:bg-[#F4F4F4] dark:border-white/12 dark:bg-[#2F2F2F]/92 dark:text-[#ECECEC] dark:hover:bg-[#3A3A3A]"
             >
               <ArrowDown className="h-4 w-4" strokeWidth={2.75} />
             </button>
           )}
-          <TdbgCompanion active={streaming} listening={listening} size={companionSize} />
+          <TdbgCompanion
+            active={streaming}
+            listening={listening}
+            size={companionSize}
+            className={
+              translucentCompanion
+                ? `transition-opacity duration-300 ${
+                    streaming || listening ? 'opacity-55' : 'opacity-25'
+                  }`
+                : ''
+            }
+          />
         </div>
       )}
-      {errorMsg && <p className="mb-2 px-3 text-xs text-red-500">{errorMsg}</p>}
+      {errorMsg && <p className="pointer-events-auto mb-2 px-3 text-xs text-red-500">{errorMsg}</p>}
 
       {attachments.length > 0 && (
-        <div className="mb-2.5 flex flex-wrap items-center gap-2.5 px-1">
+        <div className="pointer-events-auto mb-2.5 flex flex-wrap items-center gap-2.5 px-1">
           {attachments.map((att) =>
             att.kind === 'image' && att.previewUrl ? (
               <div
@@ -2096,7 +2111,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       )}
 
       <div
-        className="rounded-[28px] border border-black/10 bg-[#F4F4F4] px-3 py-2.5 shadow-[0_2px_12px_rgba(0,0,0,0.06)] transition-colors focus-within:border-black/20 dark:border-white/8 dark:bg-[#303030] dark:shadow-none dark:focus-within:border-white/18"
+        className={`pointer-events-auto rounded-[28px] border border-black/10 px-3 py-2.5 shadow-[0_2px_12px_rgba(0,0,0,0.06)] transition-colors focus-within:border-black/20 dark:border-white/8 dark:shadow-none dark:focus-within:border-white/18 ${
+          translucentCompanion
+            ? 'bg-[#F4F4F4]/92 dark:bg-[#303030]/90'
+            : 'bg-[#F4F4F4] dark:bg-[#303030]'
+        }`}
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -2555,7 +2574,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 stickBottomRef.current = distanceFromBottom < 110;
                 setShowScrollBottom(distanceFromBottom > 60);
               }}
-              className="flex-1 overflow-y-auto px-4 pb-6 pt-4 sm:px-6"
+              className="tdbg-scroll-pane flex-1 overflow-y-auto px-4 pb-[215px] pt-4 sm:px-6"
             >
               <div className="mx-auto max-w-[768px] space-y-6">
                 <ChatMessageList
@@ -2655,13 +2674,13 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 )}
               </div>
             </div>
-          </div>
 
-          <div className="relative shrink-0 bg-white px-4 pb-3 pt-1 sm:px-6 dark:bg-[#212121]">
-            {renderComposer(true, 'sm')}
-            <p className="mt-2 text-center text-[12px] text-[#8E8E8E]">
-              TDBG AI peut faire des erreurs. Envisagez de vérifier les informations importantes.
-            </p>
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-transparent px-4 pb-3 pt-1 sm:px-6">
+              {renderComposer(true, 'sm', true)}
+              <p className="pointer-events-none mt-1.5 text-center text-[11.5px] text-[#8E8E8E]">
+                TDBG AI peut faire des erreurs. Envisagez de vérifier les informations importantes.
+              </p>
+            </div>
           </div>
         </>
       )}

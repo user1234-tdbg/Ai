@@ -451,7 +451,7 @@ app.post('/api/files/extract', async (req, res) => {
 app.post('/api/chat', async (req, res) => {
   const {
     modelId = 'auto',
-    thinkingLevel = 'medium',
+    thinkingLevel = 'minimal',
     style = 'detailed',
     useWebSearch = false,
     autoWebSearch = true,
@@ -471,7 +471,7 @@ app.post('/api/chat', async (req, res) => {
   }
 
   const allowedLevels: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
-  const safeLevel: ThinkingLevel = allowedLevels.includes(thinkingLevel) ? thinkingLevel : 'medium';
+  const safeLevel: ThinkingLevel = allowedLevels.includes(thinkingLevel) ? thinkingLevel : 'minimal';
   const allowedStyles: ResponseStyle[] = ['concise', 'balanced', 'detailed'];
   const safeStyle: ResponseStyle = allowedStyles.includes(style) ? style : 'detailed';
 

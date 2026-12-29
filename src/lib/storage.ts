@@ -41,7 +41,7 @@ export function getDefaultProfile(): UserProfile {
     memoryFacts: [],
     autoFallback: true,
     defaultModel: 'auto',
-    defaultThinkingLevel: 'medium',
+    defaultThinkingLevel: 'minimal',
     defaultStyle: 'detailed',
     messagesSentToday: 0,
     lastUsageDate: todayKey(),
@@ -73,8 +73,16 @@ export function loadProfile(): UserProfile {
     const deepAnswersMigrationKey = 'tdbg_deep_answers_default_v1';
     if (!localStorage.getItem(deepAnswersMigrationKey)) {
       merged.defaultStyle = 'detailed';
-      merged.defaultThinkingLevel = 'medium';
       localStorage.setItem(deepAnswersMigrationKey, '1');
+      migrated = true;
+    }
+    const fastDeepMigrationKey = 'tdbg_fast_deep_default_v1';
+    if (!localStorage.getItem(fastDeepMigrationKey)) {
+      if (merged.defaultThinkingLevel === 'medium') {
+        merged.defaultThinkingLevel = 'minimal';
+      }
+      merged.defaultStyle = 'detailed';
+      localStorage.setItem(fastDeepMigrationKey, '1');
       migrated = true;
     }
     if (migrated) {
