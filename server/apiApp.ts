@@ -1193,6 +1193,12 @@ app.get('/api/omni/status', (_req, res) => {
   });
 });
 
+function detectImageMimeFromBase64(b64: string): 'image/png' | 'image/jpeg' | 'image/webp' {
+  if (b64.startsWith('/9j/')) return 'image/jpeg';
+  if (b64.startsWith('UklGR')) return 'image/webp';
+  return 'image/png';
+}
+
 async function generateHyperRealisticImage(
   prompt: string,
   aspectRatio: string
@@ -1202,48 +1208,28 @@ async function generateHyperRealisticImage(
     throw new Error('HYPER_NOT_CONFIGURED');
   }
 
-  const gptImageSize =
+  const imageSize =
     aspectRatio === '16:9' || aspectRatio === '4:3'
       ? '1536x1024'
       : aspectRatio === '9:16' || aspectRatio === '3:4'
       ? '1024x1536'
       : '1024x1024';
 
-  const dalleSize =
-    aspectRatio === '16:9' || aspectRatio === '4:3'
-      ? '1792x1024'
-      : aspectRatio === '9:16' || aspectRatio === '3:4'
-      ? '1024x1792'
-      : '1024x1024';
-
-  const attempts = [
-    {
-      model: 'gpt-image-1',
-      body: {
-        model: 'gpt-image-1',
-        prompt,
-        n: 1,
-        size: gptImageSize,
-        quality: 'high',
-      },
-    },
-    {
-      model: 'dall-e-3',
-      body: {
-        model: 'dall-e-3',
-        prompt,
-        n: 1,
-        size: dalleSize,
-        quality: 'hd',
-        response_format: 'b64_json',
-      },
-    },
+  const attempts: Array<{ model: string; timeoutMs: number; quality: string }> = [
+    { model: 'gpt-image-2.6-sunburst', timeoutMs: 26_000, quality: 'medium' },
+    { model: 'gpt-image-2.6-flare', timeoutMs: 18_000, quality: 'medium' },
+    { model: 'gpt-image-2.5-flare', timeoutMs: 12_000, quality: 'low' },
   ];
 
   let lastStatus = 500;
+  let lastErrorCode: string | null = null;
+  let sawTimeout = false;
+  let sawVerificationError = false;
+  let sawAuthError = false;
+
   for (const attempt of attempts) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 35_000);
+    const timer = setTimeout(() => controller.abort(), attempt.timeoutMs);
     try {
       const resp = await fetch('https://api.openai.com/v1/images/generations', {
         method: 'POST',
@@ -1251,16 +1237,77 @@ async function generateHyperRealisticImage(
           Authorization: `Bearer ${apiKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify(attempt.body),
+        body: JSON.stringify({
+          model: attempt.model,
+          prompt,
+          n: 1,
+          size: imageSize,
+          quality: attempt.quality,
+          output_format: 'webp',
+          output_compression: 85,
+        }),
         signal: controller.signal,
       });
       lastStatus = resp.status;
       if (!resp.ok) {
         const errBody = await resp.text().catch(() => '');
-        console.warn(`[TDBG OMNI] Hyper-realistic attempt (${attempt.model}) status ${resp.status}:`, errBody.slice(0, 200));
-        if (resp.status === 401 || resp.status === 403) {
+        let errCode = '';
+        let errMsg = '';
+        try {
+          const parsed = JSON.parse(errBody);
+          errCode = String(parsed?.error?.code || parsed?.error?.type || '').toLowerCase();
+          errMsg = String(parsed?.error?.message || '').toLowerCase();
+        } catch {
+          errMsg = errBody.toLowerCase();
+        }
+        console.warn(
+          `[TDBG OMNI] Hyper-realistic attempt (${attempt.model}) status ${resp.status} code=${errCode || 'none'}:`,
+          errMsg.slice(0, 220)
+        );
+
+        // Fatal errors that won't be fixed by switching image model
+        if (
+          resp.status === 402 ||
+          errCode.includes('insufficient_quota') ||
+          errCode.includes('billing_') ||
+          errCode.includes('account_deactivated') ||
+          errMsg.includes('insufficient_quota') ||
+          errMsg.includes('exceeded your current quota') ||
+          errMsg.includes('billing')
+        ) {
+          throw new Error('HYPER_BILLING');
+        }
+        if (
+          errCode.includes('content_policy') ||
+          errCode.includes('moderation_blocked') ||
+          errCode.includes('safety_system') ||
+          errMsg.includes('safety system') ||
+          errMsg.includes('content policy')
+        ) {
+          throw new Error('HYPER_CONTENT_POLICY');
+        }
+        if (resp.status === 401) {
+          sawAuthError = true;
           throw new Error('HYPER_AUTH_ERROR');
         }
+        if (
+          resp.status === 403 &&
+          (errMsg.includes('verified') || errMsg.includes('organization') || errCode.includes('verification'))
+        ) {
+          sawVerificationError = true;
+          lastErrorCode = 'HYPER_VERIFICATION';
+          continue;
+        }
+        if (resp.status === 403) {
+          sawAuthError = true;
+          lastErrorCode = 'HYPER_AUTH_ERROR';
+          continue;
+        }
+        if (resp.status === 429) {
+          lastErrorCode = 'HYPER_RATE_LIMIT';
+          continue;
+        }
+        lastErrorCode = 'HYPER_FAILED';
         continue;
       }
 
@@ -1269,26 +1316,39 @@ async function generateHyperRealisticImage(
       };
       const first = data?.data?.[0];
       if (first?.b64_json) {
+        const mimeType = detectImageMimeFromBase64(first.b64_json);
         return {
-          imageDataUrl: `data:image/png;base64,${first.b64_json}`,
-          mimeType: 'image/png',
+          imageDataUrl: `data:${mimeType};base64,${first.b64_json}`,
+          mimeType,
         };
       }
       if (first?.url && /^https:\/\//i.test(first.url)) {
         const imgResp = await fetch(first.url, { signal: controller.signal });
         if (imgResp.ok) {
           const buf = Buffer.from(await imgResp.arrayBuffer());
-          const contentType = imgResp.headers.get('content-type') || 'image/png';
-          const safeMime = /^image\/(png|jpeg|webp)$/i.test(contentType) ? contentType : 'image/png';
+          const b64 = buf.toString('base64');
+          const contentType = imgResp.headers.get('content-type') || '';
+          const safeMime = /^image\/(png|jpeg|webp)$/i.test(contentType)
+            ? contentType.toLowerCase()
+            : detectImageMimeFromBase64(b64);
           return {
-            imageDataUrl: `data:${safeMime};base64,${buf.toString('base64')}`,
+            imageDataUrl: `data:${safeMime};base64,${b64}`,
             mimeType: safeMime,
           };
         }
       }
     } catch (err) {
-      if (err instanceof Error && (err.message === 'HYPER_AUTH_ERROR' || err.message === 'HYPER_NOT_CONFIGURED')) {
+      if (
+        err instanceof Error &&
+        (err.message === 'HYPER_AUTH_ERROR' ||
+          err.message === 'HYPER_NOT_CONFIGURED' ||
+          err.message === 'HYPER_BILLING' ||
+          err.message === 'HYPER_CONTENT_POLICY')
+      ) {
         throw err;
+      }
+      if (err instanceof Error && err.name === 'AbortError') {
+        sawTimeout = true;
       }
       console.warn(`[TDBG OMNI] Hyper-realistic attempt (${attempt.model}) error:`, err);
     } finally {
@@ -1296,8 +1356,17 @@ async function generateHyperRealisticImage(
     }
   }
 
-  if (lastStatus === 429) {
+  if (sawVerificationError) {
+    throw new Error('HYPER_VERIFICATION');
+  }
+  if (sawAuthError) {
+    throw new Error('HYPER_AUTH_ERROR');
+  }
+  if (lastStatus === 429 || lastErrorCode === 'HYPER_RATE_LIMIT') {
     throw new Error('HYPER_RATE_LIMIT');
+  }
+  if (sawTimeout) {
+    throw new Error('HYPER_TIMEOUT');
   }
   throw new Error('HYPER_FAILED');
 }
@@ -1362,10 +1431,34 @@ app.post('/api/omni/image', async (req, res) => {
               'La clé serveur du mode **Hyper réaliste** semble expirée ou invalide. Remplacez-la dans **Vercel → Settings → Environment Variables**, redéployez, ou utilisez le mode **Normal**.',
           });
         }
+        if (code === 'HYPER_BILLING') {
+          return res.status(402).json({
+            error:
+              'Le crédit du moteur **Hyper réaliste** est épuisé ou la facturation n’est pas encore active sur le compte associé. Rechargez le crédit ou choisissez le mode **Normal**.',
+          });
+        }
+        if (code === 'HYPER_VERIFICATION') {
+          return res.status(403).json({
+            error:
+              'Le compte associé au moteur **Hyper réaliste** doit être vérifié pour activer la génération d’images HD. Utilisez le mode **Normal** en attendant.',
+          });
+        }
+        if (code === 'HYPER_CONTENT_POLICY') {
+          return res.status(400).json({
+            error:
+              'Cette description a été bloquée par les filtres de sécurité visuelle du mode **Hyper réaliste**. Reformulez votre demande ou essayez le mode **Normal**.',
+          });
+        }
         if (code === 'HYPER_RATE_LIMIT') {
           return res.status(429).json({
             error:
-              'Le moteur **Hyper réaliste** est momentanément saturé ou a atteint son quota. Patientez un instant ou choisissez **Normal**.',
+              'Le moteur **Hyper réaliste** est momentanément saturé. Patientez un instant ou choisissez **Normal**.',
+          });
+        }
+        if (code === 'HYPER_TIMEOUT') {
+          return res.status(504).json({
+            error:
+              'La génération **Hyper réaliste** a pris trop de temps. Réessayez avec une description plus concise ou choisissez **Normal**.',
           });
         }
         return res.status(502).json({
