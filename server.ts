@@ -10,8 +10,10 @@ import app, { formatUpstreamError } from './server/apiApp.ts';
 import {
   ALLOWED_LIVE_VOICES,
   LIVE_MODEL,
+  LIVE_SEARCH_TOOL_DECL,
   buildLiveVoiceSystemInstruction,
   getLiveGeminiClient,
+  performGroundedWebSearch,
 } from './server/providers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -96,6 +98,7 @@ async function startServer() {
       language?: string;
       history?: Array<{ role: string; content: string }>;
       customInstructions?: string;
+      enableWebSearch?: boolean;
     }) => {
       if (connecting || session || closed) return;
       const liveAi = getLiveGeminiClient();
@@ -109,16 +112,19 @@ async function startServer() {
       }
 
       connecting = true;
+      const safeEnableWebSearch = setup.enableWebSearch !== false;
+      const safeLanguage = typeof setup.language === 'string' ? setup.language : 'fr';
       const voiceName = ALLOWED_LIVE_VOICES.has(String(setup.voiceName))
         ? String(setup.voiceName)
         : 'Zephyr';
       const systemInstruction = buildLiveVoiceSystemInstruction({
-        language: setup.language,
+        language: safeLanguage,
         history: setup.history,
         customInstructions: setup.customInstructions,
+        enableWebSearch: safeEnableWebSearch,
       });
 
-      const connectWithConfig = (includeThinking: boolean) =>
+      const connectWithConfig = (includeThinking: boolean, includeSearchTool: boolean) =>
         liveAi.live.connect({
           model: LIVE_MODEL,
           config: {
@@ -128,6 +134,9 @@ async function startServer() {
             },
             inputAudioTranscription: {},
             outputAudioTranscription: {},
+            ...(includeSearchTool
+              ? { tools: [{ functionDeclarations: [LIVE_SEARCH_TOOL_DECL] }] }
+              : {}),
             ...(includeThinking
               ? {
                   thinkingConfig: {
@@ -161,6 +170,54 @@ async function startServer() {
                   });
                 }
               }
+              if (message.toolCall?.functionCalls?.length) {
+                for (const call of message.toolCall.functionCalls) {
+                  if (call.name === 'search_web' && session) {
+                    const args = (call.args || {}) as Record<string, unknown>;
+                    const query = typeof args.query === 'string' ? args.query.trim() : '';
+                    safeSendWs(clientWs, { type: 'searching', query });
+                    void Promise.race([
+                      performGroundedWebSearch(query, safeLanguage),
+                      new Promise<{ answer: string; sources: { url: string; title?: string }[] }>((_, reject) =>
+                        setTimeout(() => reject(new Error('live_search_timeout')), 4000)
+                      ),
+                    ])
+                      .then((res) => {
+                        if (closed || !session) return;
+                        if (res.sources.length > 0) {
+                          safeSendWs(clientWs, { type: 'sources', sources: res.sources });
+                        }
+                        session.sendToolResponse({
+                          functionResponses: [
+                            {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                result: res.answer,
+                                sources: res.sources.map((s) => s.title || s.url),
+                              },
+                            },
+                          ],
+                        });
+                      })
+                      .catch((err) => {
+                        if (closed || !session) return;
+                        console.error('[TDBG Live] search_web error:', err);
+                        session.sendToolResponse({
+                          functionResponses: [
+                            {
+                              id: call.id,
+                              name: call.name,
+                              response: {
+                                result: 'Aucun résultat immédiat, réponds brièvement selon tes connaissances actuelles.',
+                              },
+                            },
+                          ],
+                        });
+                      });
+                  }
+                }
+              }
               if (content?.interrupted) {
                 safeSendWs(clientWs, { type: 'interrupted' });
               }
@@ -189,11 +246,12 @@ async function startServer() {
       try {
         let liveSession: any;
         try {
-          liveSession = await connectWithConfig(true);
+          // Omit thinkingConfig when search tool is enabled for lowest latency and full tool compatibility
+          liveSession = await connectWithConfig(false, safeEnableWebSearch);
         } catch (firstErr) {
           if (closed) return;
-          console.warn('[TDBG Live] First connect failed, retrying without thinkingConfig:', firstErr);
-          liveSession = await connectWithConfig(false);
+          console.warn('[TDBG Live] Connect with search tool failed, retrying audio-only:', firstErr);
+          liveSession = await connectWithConfig(false, false);
         }
 
         if (closed) {

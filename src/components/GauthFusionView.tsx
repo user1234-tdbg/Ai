@@ -27,6 +27,7 @@ import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
 import { compressImageForStorage, imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
+import { notifyIfBackground } from '../lib/notifications.ts';
 import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
 import { speakFullText, stopSpeaking } from '../lib/ttsPlayer.ts';
 import { consumeSSE } from '../lib/sse.ts';
@@ -566,6 +567,14 @@ export const GauthFusionView = memo(function GauthFusionView({
         isFusion: true,
         messages: finalList,
       });
+
+      if (!errText && (fullText.trim() || generatedImageUrl)) {
+        notifyIfBackground({
+          title: generatedImageUrl ? 'TDBG ASTRA.2.0 · Image prête' : 'TDBG ASTRA.2.0 · Résolution prête',
+          body: (fullText || 'Votre résultat est prêt.').replace(/[#*`]/g, '').slice(0, 140),
+          tag: `tdbg-astra-${activeConvId}`,
+        });
+      }
 
       if (generatedImageUrl) {
         const imgUrlCopy = generatedImageUrl;

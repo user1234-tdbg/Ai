@@ -20,6 +20,7 @@ import {
   PenSquare,
   RotateCcw,
   Share2,
+  Sparkles,
   Square,
   Telescope,
   TextSelect,
@@ -42,6 +43,7 @@ import {
   isImageGenerationPrompt,
 } from '../lib/imageIntent.ts';
 import { createSharedChatLink, logAnalyticsEvent } from '../lib/firestore.ts';
+import { notifyIfBackground } from '../lib/notifications.ts';
 import { copyPromptText, selectElementText, sharePromptText } from '../lib/promptActions.ts';
 import { speakFullText, stopSpeaking } from '../lib/ttsPlayer.ts';
 import { consumeSSE } from '../lib/sse.ts';
@@ -238,6 +240,7 @@ interface StreamState {
   statusLabel?: string;
   isCreatingImage?: boolean;
   imageAspectRatio?: string;
+  resolvedModelName?: string;
 }
 
 interface ChatMessageListProps {
@@ -653,6 +656,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [imageMode, setImageMode] = useState(false);
   const [deepAnalysis, setDeepAnalysis] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
+  const [imageQuality, setImageQuality] = useState<'normal' | 'hyper_realistic'>('normal');
+  const [hyperRealisticAvailable, setHyperRealisticAvailable] = useState<boolean | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -724,6 +729,22 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       setShowScrollBottom(false);
     }
   }, [conversation?.id, conversation?.messages, streaming]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/omni/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!active || !d) return;
+        setHyperRealisticAvailable(Boolean(d.hyperRealisticAvailable));
+      })
+      .catch(() => {
+        // Silent fail — button remains clickable with neutral fallback error if unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -886,7 +907,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     historyOverride?: ChatMessage[],
     referenceImageOverride?: { dataBase64: string; mimeType: string },
     forceImageGen = false,
-    queuedResume?: OfflineQueuedMessage
+    queuedResume?: OfflineQueuedMessage,
+    qualityOverride?: 'normal' | 'hyper_realistic'
   ) => {
     const promptText = (queuedResume?.promptText ?? textOverride ?? input).trim();
     const filesToSend: Attachment[] = queuedResume
@@ -901,6 +923,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const effectiveDeepAnalysis = queuedResume?.deepAnalysis ?? deepAnalysis;
     const effectiveImageMode = queuedResume?.imageMode ?? imageMode;
     const effectiveAspectRatio = queuedResume?.aspectRatio ?? aspectRatio;
+    const effectiveImageQuality: 'normal' | 'hyper_realistic' =
+      qualityOverride ?? queuedResume?.imageQuality ?? imageQuality;
     const effectiveForceImage = queuedResume?.forceImageGen ?? forceImageGen;
     const effectiveModeObj =
       MODE_OPTIONS.find((m) => m.id === effectiveMode) || currentModeObj;
@@ -1011,6 +1035,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         deepAnalysis: effectiveDeepAnalysis,
         imageMode: effectiveImageMode,
         aspectRatio: effectiveAspectRatio,
+        imageQuality: effectiveImageQuality,
         forceImageGen: effectiveForceImage,
         createdAt: now,
         smallAttachments: buildSmallAttachments(filesToSend),
@@ -1070,6 +1095,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           body: JSON.stringify({
             prompt: cleanImagePrompt(promptText),
             aspectRatio: effectiveAspectRatio,
+            quality: effectiveImageQuality,
             referenceImage: refImg
               ? { dataBase64: refImg.dataBase64, mimeType: refImg.mimeType }
               : undefined,
@@ -1090,7 +1116,14 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         }
         generatedImageUrl = rawDataUrl;
         if (bufRef.current) {
-          bufRef.current.content = data.caption || 'Illustration TDBG OMNI';
+          bufRef.current.content =
+            data.caption ||
+            (effectiveImageQuality === 'hyper_realistic'
+              ? 'Image Hyper réaliste · TDBG OMNI'
+              : 'Illustration Normal · TDBG OMNI');
+          if (typeof data.model === 'string' && data.model.trim()) {
+            bufRef.current.resolvedModelName = data.model;
+          }
         }
       } else if (effectiveMode === 'fusion') {
         const resp = await fetch('/api/fusion', {
@@ -1184,16 +1217,22 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               m.role === 'user' && m.attachments && m.attachments.length > 0
                 ? `\n[Pièces jointes : ${m.attachments.map((a) => a.name).join(', ')}]`
                 : '';
-            return { role: m.role, content: `${m.content}${attNote}` };
+            const imgNote = m.imageDataUrl ? '\n[Une illustration a été générée dans cette réponse]' : '';
+            return { role: m.role, content: `${m.content}${attNote}${imgNote}` };
           });
+        const traitNote =
+          profile.personalityTraits && profile.personalityTraits.length > 0
+            ? `\nStyle / traits souhaités : ${profile.personalityTraits.join(', ')}.`
+            : '';
         const payloadBody = JSON.stringify({
           modelId: apiModelId,
           thinkingLevel: thinking,
-          style: effectiveDeepAnalysis ? 'detailed' : 'balanced',
+          style: effectiveDeepAnalysis ? 'detailed' : profile.defaultStyle || 'balanced',
           useWebSearch: effectiveDeepAnalysis || effectiveWebSearch || effectiveMode === 'research',
-          autoFallback: true,
+          autoWebSearch: profile.autoWebSearch !== false,
+          autoFallback: profile.autoFallback,
           language: profile.language,
-          customInstructions: profile.customInstructions,
+          customInstructions: `${profile.customInstructions || ''}${traitNote}`.trim(),
           memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
           messages: cleanApiMessages.length > 0 ? cleanApiMessages : [{ role: 'user', content: promptText }],
           attachments: filesToSend.map((f) => ({
@@ -1362,7 +1401,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         content: assistantContent,
         createdAt: Date.now(),
         modelId: savedModelId,
-        resolvedModelName: effectiveModeObj.name,
+        resolvedModelName: buf?.resolvedModelName || effectiveModeObj.name,
         thinkingLevel: savedThinkingLevel,
         sources: buf?.sources.length ? buf.sources : undefined,
         fusionColumns: buf?.fusionColumns,
@@ -1373,6 +1412,14 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       const finalList = [...nextHistory, assistantMsg];
       setLocalMessages(finalList);
       persistConv(finalList);
+
+      if (!hadError && !userAborted && profile.notifyResponses !== false) {
+        notifyIfBackground({
+          title: generatedImageUrl ? 'TDBG AI · Image prête' : 'TDBG AI · Réponse prête',
+          body: assistantContent.replace(/[#*`>$]/g, '').slice(0, 140),
+          tag: 'tdbg-reply',
+        });
+      }
 
       if (generatedImageUrl) {
         const imgUrlCopy = generatedImageUrl;
@@ -1486,9 +1533,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               body: JSON.stringify({
                 modelId: item.apiModelId,
                 thinkingLevel: item.thinking,
-                style: item.deepAnalysis ? 'detailed' : 'balanced',
+                style: item.deepAnalysis ? 'detailed' : profile.defaultStyle || 'balanced',
                 useWebSearch: item.deepAnalysis || item.webSearch,
-                autoFallback: true,
+                autoWebSearch: profile.autoWebSearch !== false,
+                autoFallback: profile.autoFallback,
                 language: profile.language,
                 customInstructions: profile.customInstructions,
                 memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
@@ -1743,7 +1791,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     }
     try {
       const rec = new Rec();
-      rec.lang = profile.language === 'en' ? 'en-US' : profile.language === 'es' ? 'es-ES' : 'fr-FR';
+      const dictLang =
+        profile.spokenLanguage && profile.spokenLanguage !== 'auto'
+          ? profile.spokenLanguage
+          : profile.language;
+      rec.lang = dictLang === 'en' ? 'en-US' : dictLang === 'es' ? 'es-ES' : 'fr-FR';
       rec.onresult = (e: any) => {
         const t = e.results?.[0]?.[0]?.transcript;
         if (t) setInput((p) => (p ? `${p} ${t}` : t));
@@ -2086,33 +2138,87 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             )}
 
             {activeMode === 'gauth' || imageMode ? (
-              <div className="flex flex-wrap items-center gap-1 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
-                {imageMode && activeMode !== 'gauth' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
                   <button
                     type="button"
-                    onClick={() => setImageMode(false)}
-                    className="inline-flex h-7 items-center gap-1 rounded-full bg-black/8 px-2.5 text-[12px] font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
-                    title="Désactiver le mode image"
-                  >
-                    <ImagePlus className="h-3.5 w-3.5" />
-                    <span>Image</span>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-                {ASPECT_RATIOS.map((ratio) => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    onClick={() => setAspectRatio(ratio)}
+                    onClick={() => setImageQuality('normal')}
                     className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      aspectRatio === ratio
+                      imageQuality === 'normal'
                         ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
                         : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                     }`}
                   >
-                    {ratio}
+                    Normal
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setImageQuality('hyper_realistic')}
+                    title={
+                      hyperRealisticAvailable === false
+                        ? 'Rendu photoréaliste HD (à activer sur le serveur Vercel)'
+                        : 'Rendu photoréaliste haute définition'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      imageQuality === 'hyper_realistic'
+                        ? 'bg-[#10A37F] text-white'
+                        : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
+                    }`}
+                  >
+                    <span>Hyper réaliste</span>
+                    {hyperRealisticAvailable === false && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
+                  {imageMode && activeMode !== 'gauth' && (
+                    <button
+                      type="button"
+                      onClick={() => setImageMode(false)}
+                      className="inline-flex h-7 items-center gap-1 rounded-full bg-black/8 px-2.5 text-[12px] font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
+                      title="Désactiver le mode image"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      <span>Image</span>
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                  {ASPECT_RATIOS.map((ratio) => (
+                    <button
+                      key={ratio}
+                      type="button"
+                      onClick={() => setAspectRatio(ratio)}
+                      className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                        aspectRatio === ratio
+                          ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
+                          : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : input.trim().length >= 3 && !streaming && isImageGenerationPrompt(input) ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void sendMessage(undefined, undefined, undefined, true, undefined, 'normal')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-black/15 bg-black/5 px-3 text-[12px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/10 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/16 whitespace-nowrap"
+                >
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>Générer · Normal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void sendMessage(undefined, undefined, undefined, true, undefined, 'hyper_realistic')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#10A37F] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90 whitespace-nowrap"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Générer · Hyper réaliste</span>
+                </button>
               </div>
             ) : (
               <div className="flex items-center gap-1">
@@ -2480,8 +2586,15 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       <LiveVoiceModal
         open={voiceOpen}
         onClose={handleCloseVoice}
-        language={profile.language}
-        customInstructions={profile.customInstructions}
+        language={profile.spokenLanguage && profile.spokenLanguage !== 'auto' ? profile.spokenLanguage : profile.language}
+        customInstructions={`${profile.customInstructions || ''}${
+          profile.personalityTraits && profile.personalityTraits.length > 0
+            ? `\nStyle / traits souhaités : ${profile.personalityTraits.join(', ')}.`
+            : ''
+        }`.trim()}
+        defaultVoice={profile.voiceName || 'Zephyr'}
+        defaultCaptions={profile.voiceCaptions !== false}
+        enableWebSearch={profile.voiceWebSearch !== false}
         history={voiceHistory}
         prewarmedStream={voiceStream}
       />

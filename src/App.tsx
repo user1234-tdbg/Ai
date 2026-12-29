@@ -148,15 +148,28 @@ export default function App() {
     return unsubscribe;
   }, []);
 
-  // Sync dark/light class and browser theme-color
+  // Sync dark/light/system class and browser theme-color
   useEffect(() => {
-    const isDark = profile.theme === 'dark';
-    document.documentElement.classList.toggle('dark', isDark);
-    const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) {
-      meta.setAttribute('content', isDark ? '#212121' : '#FFFFFF');
+    const mode = profile.themeMode || profile.theme || 'dark';
+    const media = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)')
+      : null;
+
+    const applyTheme = () => {
+      const isDark = mode === 'system' ? Boolean(media?.matches) : mode === 'dark';
+      document.documentElement.classList.toggle('dark', isDark);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) {
+        meta.setAttribute('content', isDark ? '#212121' : '#FFFFFF');
+      }
+    };
+
+    applyTheme();
+    if (mode === 'system' && media) {
+      media.addEventListener('change', applyTheme);
+      return () => media.removeEventListener('change', applyTheme);
     }
-  }, [profile.theme]);
+  }, [profile.theme, profile.themeMode]);
 
   // Show sidebar automatically for 5 seconds when the app opens, then close it
   useEffect(() => {
@@ -626,7 +639,10 @@ export default function App() {
   }, []);
 
   const handleToggleTheme = useCallback(() => {
-    setProfile((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }));
+    setProfile((prev) => {
+      const next: 'dark' | 'light' = prev.theme === 'dark' ? 'light' : 'dark';
+      return { ...prev, theme: next, themeMode: next };
+    });
   }, []);
 
   const handleSelectConversation = useCallback((id: string) => {
@@ -840,6 +856,9 @@ export default function App() {
           profile={profile}
           conversations={conversations}
           storedFiles={storedFiles}
+          googleUser={googleUser}
+          onSignOut={handleSignOut}
+          onOpenPricing={() => setModal('pricing')}
           onUpdateProfile={handleUpdateProfile}
           onClearAllData={handleClearAllData}
           onClose={() => setModal('none')}
@@ -849,6 +868,7 @@ export default function App() {
       {modal === 'pricing' && (
         <PricingModal
           currentPlan={profile.plan}
+          userEmail={googleUser?.email || profile.email}
           onSelectPlan={(plan: SubscriptionPlanId) => handleUpdateProfile({ plan })}
           onClose={() => setModal('none')}
         />

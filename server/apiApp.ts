@@ -6,6 +6,7 @@ import {
   GEMINI_FAST_MODEL,
   GEMINI_MODEL,
   LIVE_MODEL,
+  LIVE_SEARCH_TOOL_DECL,
   buildLiveVoiceSystemInstruction,
   buildSystemInstruction,
   callAnthropicOnce,
@@ -19,6 +20,8 @@ import {
   isConfidentialArchitectureQuery,
   isGeminiConfigured,
   isOpenAIConfigured,
+  needsFreshWebSearch,
+  performGroundedWebSearch,
   routeExpertMode,
   streamAnthropicResponse,
   streamGeminiResponse,
@@ -309,13 +312,16 @@ app.post('/api/live/token', async (req, res) => {
       language = 'fr',
       history = [],
       customInstructions = '',
+      enableWebSearch = true,
     } = req.body ?? {};
 
+    const safeEnableWebSearch = enableWebSearch !== false;
     const voiceName = ALLOWED_LIVE_VOICES.has(String(rawVoice)) ? String(rawVoice) : 'Zephyr';
     const systemInstruction = buildLiveVoiceSystemInstruction({
       language: typeof language === 'string' ? language : 'fr',
       history: Array.isArray(history) ? history : [],
       customInstructions: typeof customInstructions === 'string' ? customInstructions : '',
+      enableWebSearch: safeEnableWebSearch,
     });
 
     const now = Date.now();
@@ -339,6 +345,9 @@ app.post('/api/live/token', async (req, res) => {
               },
               inputAudioTranscription: {},
               outputAudioTranscription: {},
+              ...(safeEnableWebSearch
+                ? { tools: [{ functionDeclarations: [LIVE_SEARCH_TOOL_DECL] }] }
+                : {}),
               systemInstruction,
             },
           },
@@ -370,9 +379,30 @@ app.post('/api/live/token', async (req, res) => {
       systemInstruction,
       apiVersion: 'v1alpha',
       constrained,
+      webSearchEnabled: safeEnableWebSearch,
+      searchTool: safeEnableWebSearch ? LIVE_SEARCH_TOOL_DECL : null,
     });
   } catch (err) {
     console.error('[TDBG Live] Token error:', err);
+    res.status(500).json({ error: formatUpstreamError(err) });
+  }
+});
+
+// Real-time grounded web search endpoint called during direct Live Voice sessions
+app.post('/api/live/search', async (req, res) => {
+  try {
+    const { query = '', language = 'fr' } = req.body ?? {};
+    const cleanQuery = typeof query === 'string' ? query.trim().slice(0, 300) : '';
+    if (!cleanQuery) {
+      return res.status(400).json({ error: 'Requête de recherche vide.' });
+    }
+    const result = await performGroundedWebSearch(
+      cleanQuery,
+      typeof language === 'string' ? language : 'fr'
+    );
+    res.json(result);
+  } catch (err) {
+    console.error('[TDBG Live] Search error:', err);
     res.status(500).json({ error: formatUpstreamError(err) });
   }
 });
@@ -411,6 +441,7 @@ app.post('/api/chat', async (req, res) => {
     thinkingLevel = 'minimal',
     style = 'balanced',
     useWebSearch = false,
+    autoWebSearch = true,
     autoFallback = true,
     language = 'fr',
     customInstructions = '',
@@ -475,7 +506,19 @@ app.post('/api/chat', async (req, res) => {
       memoryFacts: Array.isArray(memoryFacts) ? memoryFacts.filter((x) => typeof x === 'string') : [],
     });
 
-    const enableSearch = Boolean(useWebSearch || effectiveMode === 'research');
+    const prevUserPrompt = [...messages]
+      .slice(0, -1)
+      .reverse()
+      .find((m) => m.role === 'user')?.content || '';
+    const isShortFollowUp = lastUserPrompt.trim().length < 48 && /\b(et|suite|ensuite|plus|detail|details|source|sources|hier|aujourd|vraiment|encore|confirme|verifie)\b/i.test(lastUserPrompt);
+    const autoFreshNeeded =
+      autoWebSearch !== false &&
+      (needsFreshWebSearch(lastUserPrompt) ||
+        (isShortFollowUp && needsFreshWebSearch(prevUserPrompt)));
+
+    const enableSearch = Boolean(
+      useWebSearch || effectiveMode === 'research' || autoFreshNeeded
+    );
     const catalog = getProviderCatalog();
     const modeInfo = catalog.find((m) => m.id === effectiveMode);
 
@@ -1142,19 +1185,134 @@ function extractValidSvg(rawText: string, w: number, h: number): string | null {
   return repaired;
 }
 
-// TDBG OMNI: Fast editorial/visual illustration generator
+// TDBG OMNI: Honest capability check (zero vendor names leaked)
+app.get('/api/omni/status', (_req, res) => {
+  res.json({
+    normalAvailable: isGeminiConfigured(),
+    hyperRealisticAvailable: isOpenAIConfigured(),
+  });
+});
+
+async function generateHyperRealisticImage(
+  prompt: string,
+  aspectRatio: string
+): Promise<{ imageDataUrl: string; mimeType: string }> {
+  const apiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!apiKey || apiKey.length < 10) {
+    throw new Error('HYPER_NOT_CONFIGURED');
+  }
+
+  const gptImageSize =
+    aspectRatio === '16:9' || aspectRatio === '4:3'
+      ? '1536x1024'
+      : aspectRatio === '9:16' || aspectRatio === '3:4'
+      ? '1024x1536'
+      : '1024x1024';
+
+  const dalleSize =
+    aspectRatio === '16:9' || aspectRatio === '4:3'
+      ? '1792x1024'
+      : aspectRatio === '9:16' || aspectRatio === '3:4'
+      ? '1024x1792'
+      : '1024x1024';
+
+  const attempts = [
+    {
+      model: 'gpt-image-1',
+      body: {
+        model: 'gpt-image-1',
+        prompt,
+        n: 1,
+        size: gptImageSize,
+        quality: 'high',
+      },
+    },
+    {
+      model: 'dall-e-3',
+      body: {
+        model: 'dall-e-3',
+        prompt,
+        n: 1,
+        size: dalleSize,
+        quality: 'hd',
+        response_format: 'b64_json',
+      },
+    },
+  ];
+
+  let lastStatus = 500;
+  for (const attempt of attempts) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 35_000);
+    try {
+      const resp = await fetch('https://api.openai.com/v1/images/generations', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(attempt.body),
+        signal: controller.signal,
+      });
+      lastStatus = resp.status;
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => '');
+        console.warn(`[TDBG OMNI] Hyper-realistic attempt (${attempt.model}) status ${resp.status}:`, errBody.slice(0, 200));
+        if (resp.status === 401 || resp.status === 403) {
+          throw new Error('HYPER_AUTH_ERROR');
+        }
+        continue;
+      }
+
+      const data = (await resp.json()) as {
+        data?: Array<{ b64_json?: string; url?: string }>;
+      };
+      const first = data?.data?.[0];
+      if (first?.b64_json) {
+        return {
+          imageDataUrl: `data:image/png;base64,${first.b64_json}`,
+          mimeType: 'image/png',
+        };
+      }
+      if (first?.url && /^https:\/\//i.test(first.url)) {
+        const imgResp = await fetch(first.url, { signal: controller.signal });
+        if (imgResp.ok) {
+          const buf = Buffer.from(await imgResp.arrayBuffer());
+          const contentType = imgResp.headers.get('content-type') || 'image/png';
+          const safeMime = /^image\/(png|jpeg|webp)$/i.test(contentType) ? contentType : 'image/png';
+          return {
+            imageDataUrl: `data:${safeMime};base64,${buf.toString('base64')}`,
+            mimeType: safeMime,
+          };
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && (err.message === 'HYPER_AUTH_ERROR' || err.message === 'HYPER_NOT_CONFIGURED')) {
+        throw err;
+      }
+      console.warn(`[TDBG OMNI] Hyper-realistic attempt (${attempt.model}) error:`, err);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (lastStatus === 429) {
+    throw new Error('HYPER_RATE_LIMIT');
+  }
+  throw new Error('HYPER_FAILED');
+}
+
+// TDBG OMNI: Dual-engine image generator (Normal fast illustration / Hyper réaliste HD photo)
 app.post('/api/omni/image', async (req, res) => {
   try {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(503).json({
-        error:
-          'Cette demande d’image dépasse la portée directe de TDBG AI pour le moment. Essayez plutôt **TDBG OMNI** pour la générer.',
-      });
-    }
-
-    const { prompt = '', aspectRatio = '1:1', referenceImage } = req.body ?? {};
+    const {
+      prompt = '',
+      aspectRatio = '1:1',
+      quality = 'normal',
+      referenceImage,
+    } = req.body ?? {};
     const cleanPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1500) : '';
+    const requestedQuality = quality === 'hyper_realistic' ? 'hyper_realistic' : 'normal';
     const hasRef =
       referenceImage &&
       typeof referenceImage === 'object' &&
@@ -1175,6 +1333,56 @@ app.post('/api/omni/image', async (req, res) => {
     };
     const safeRatio = ratioDims[String(aspectRatio)] ? String(aspectRatio) : '1:1';
     const { w, h } = ratioDims[safeRatio];
+
+    // Branch 1: Hyper réaliste HD photorealistic engine (server-side OPENAI_API_KEY, zero vendor names exposed)
+    if (requestedQuality === 'hyper_realistic') {
+      if (!isOpenAIConfigured()) {
+        return res.status(503).json({
+          error:
+            'Le rendu **Hyper réaliste** n’est pas encore activé sur le serveur. Ajoutez la clé correspondante dans les variables d’environnement Vercel puis redéployez, ou choisissez **Normal**.',
+        });
+      }
+      try {
+        const hyperPrompt =
+          cleanPrompt ||
+          'Ultra-realistic high-resolution editorial photograph, natural cinematic lighting, sharp details';
+        const result = await generateHyperRealisticImage(hyperPrompt, safeRatio);
+        return res.json({
+          imageDataUrl: result.imageDataUrl,
+          mimeType: result.mimeType,
+          caption: 'Image Hyper réaliste · TDBG OMNI',
+          model: 'TDBG OMNI · Hyper réaliste',
+          quality: 'hyper_realistic',
+        });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : '';
+        if (code === 'HYPER_AUTH_ERROR') {
+          return res.status(503).json({
+            error:
+              'La clé serveur du mode **Hyper réaliste** semble expirée ou invalide. Remplacez-la dans **Vercel → Settings → Environment Variables**, redéployez, ou utilisez le mode **Normal**.',
+          });
+        }
+        if (code === 'HYPER_RATE_LIMIT') {
+          return res.status(429).json({
+            error:
+              'Le moteur **Hyper réaliste** est momentanément saturé ou a atteint son quota. Patientez un instant ou choisissez **Normal**.',
+          });
+        }
+        return res.status(502).json({
+          error:
+            'La génération **Hyper réaliste** n’a pas pu aboutir cette fois. Reformulez votre description ou essayez le mode **Normal**.',
+        });
+      }
+    }
+
+    // Branch 2: Normal fast editorial/vector illustration engine (zero vendor names exposed)
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error:
+          'Le rendu **Normal** est temporairement indisponible. Vérifiez la configuration serveur ou essayez **Hyper réaliste**.',
+      });
+    }
 
     const rawRefMime =
       hasRef && typeof referenceImage.mimeType === 'string'
@@ -1231,7 +1439,7 @@ Rules:
     if (!validSvg) {
       return res.status(422).json({
         error:
-          'Cette image dépasse actuellement la portée de génération rapide de TDBG AI. Essayez de passer sur **TDBG OMNI** avec une description plus précise.',
+          'Cette image dépasse actuellement la portée du mode **Normal**. Reformulez votre description ou essayez **Hyper réaliste**.',
       });
     }
 
@@ -1239,8 +1447,9 @@ Rules:
     res.json({
       imageDataUrl: `data:image/svg+xml;base64,${base64Svg}`,
       mimeType: 'image/svg+xml',
-      caption: 'Illustration TDBG OMNI',
-      model: 'TDBG OMNI',
+      caption: 'Illustration Normal · TDBG OMNI',
+      model: 'TDBG OMNI · Normal',
+      quality: 'normal',
     });
   } catch (err) {
     console.error('[TDBG OMNI] Illustration error:', err);

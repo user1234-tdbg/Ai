@@ -14,8 +14,9 @@ export interface LiveSearchResponse {
   results: WebSearchResult[];
 }
 
-const SEARCH_TIMEOUT_MS = 1600;
-const SEARCH_CACHE_TTL_MS = 90_000;
+const SEARCH_TIMEOUT_MS = 1400;
+const WIKI_EXTRACT_TIMEOUT_MS = 650;
+const SEARCH_CACHE_TTL_MS = 120_000;
 const searchCache = new Map<string, { expiresAt: number; value: LiveSearchResponse }>();
 
 function decodeXmlEntities(raw: string): string {
@@ -64,9 +65,34 @@ async function fetchWithTimeout(url: string, timeoutMs = SEARCH_TIMEOUT_MS): Pro
 
 function normalizeQuery(raw: string): string {
   return raw
+    .replace(/[?!«»"“”()[\]{}.,;:]+/g, ' ')
+    .replace(/^(?:peux[- ]tu me dire|dis[- ]moi|donne[- ]moi|explique[- ]moi|raconte[- ]moi|c[' ]est quoi|qu[' ]est[- ]ce que|sais[- ]tu|cite tes sources|avec sources|quels? sont|quelle est|quel est)\s+/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 180);
+    .slice(0, 140);
+}
+
+const FRENCH_STOPWORDS = new Set([
+  'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'd', 'au', 'aux', 'en', 'et', 'ou',
+  'que', 'qui', 'quoi', 'dont', 'est', 'sont', 'etre', 'avoir', 'a', 'pour', 'par', 'sur',
+  'dans', 'avec', 'sans', 'plus', 'moins', 'tres', 'bien', 'fait', 'faire', 'dit', 'dire',
+  'moi', 'toi', 'lui', 'nous', 'vous', 'leur', 'leurs', 'mon', 'ton', 'son', 'mes', 'tes',
+  'ses', 'ce', 'cet', 'cette', 'ces', 'ne', 'pas', 'peux', 'peut', 'veux', 'veut', 'sais',
+  'actualite', 'actualites', 'actu', 'info', 'infos', 'nouvelle', 'nouvelles', 'dernier',
+  'derniere', 'derniers', 'dernieres', 'recent', 'recente', 'recents', 'aujourdhui', 'aujourd',
+  'hui', 'maintenant', 'actuel', 'actuelle', 'the', 'what', 'who', 'is', 'are', 'latest',
+  'news', 'tell', 'me', 'about', 'please', 'stp', 'svp',
+]);
+
+function toKeywordsQuery(raw: string): string {
+  const words = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w));
+  return words.slice(0, 5).join(' ').trim();
 }
 
 async function searchGoogleNewsRss(query: string, lang: string): Promise<WebSearchResult[]> {
@@ -133,7 +159,7 @@ async function searchWikipedia(query: string, lang: string): Promise<WebSearchRe
   let topExtract = '';
   try {
     const extUrl = `https://${host}/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&exsentences=4&format=json&titles=${encodeURIComponent(hits[0].title)}`;
-    const extResp = await fetchWithTimeout(extUrl, 900);
+    const extResp = await fetchWithTimeout(extUrl, WIKI_EXTRACT_TIMEOUT_MS);
     if (extResp.ok) {
       const extData = (await extResp.json()) as {
         query?: { pages?: Record<string, { extract?: string }> };
@@ -178,8 +204,16 @@ export async function performLiveWebSearch(
     searchWikipedia(query, normalizedLang),
   ]);
 
-  const newsItems = newsRes.status === 'fulfilled' ? newsRes.value : [];
+  let newsItems = newsRes.status === 'fulfilled' ? newsRes.value : [];
   const wikiItems = wikiRes.status === 'fulfilled' ? wikiRes.value : [];
+
+  // Retry Google News RSS once with stripped keywords if the conversational sentence missed
+  if (newsItems.length === 0) {
+    const kw = toKeywordsQuery(rawQuery);
+    if (kw && kw !== query.toLowerCase()) {
+      newsItems = await searchGoogleNewsRss(kw, normalizedLang).catch(() => []);
+    }
+  }
 
   // Interleave top Wikipedia facts + recent news articles and deduplicate URLs
   const seen = new Set<string>();

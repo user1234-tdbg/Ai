@@ -11,15 +11,23 @@ export interface LiveTranscriptTurn {
   text: string;
 }
 
+export interface LiveSearchSource {
+  url: string;
+  title?: string;
+}
+
 export interface LiveVoiceOptions {
   voiceName: string;
   language: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   customInstructions?: string;
+  enableWebSearch?: boolean;
   prewarmedStream?: MediaStream | null;
   onStatus: (status: LiveVoiceStatus, errorMessage?: string) => void;
   onInputTranscript: (text: string) => void;
   onOutputTranscript: (text: string) => void;
+  onSearching?: (query: string) => void;
+  onSources?: (sources: LiveSearchSource[]) => void;
   onTurnComplete: () => void;
   onInterrupted: () => void;
   onLevels: (inputLevel: number, outputLevel: number) => void;
@@ -121,6 +129,8 @@ export class LiveVoiceController {
   private hadReady = false;
   private transport: 'proxy' | 'direct' = 'proxy';
   private triedDirectFallback = false;
+  private disableSearchToolFallback = false;
+  private setupWatchdog: number | null = null;
 
   public async connect(): Promise<void> {
     this.stopped = false;
@@ -289,6 +299,8 @@ export class LiveVoiceController {
       voiceName?: string;
       systemInstruction?: string;
       apiVersion?: string;
+      webSearchEnabled?: boolean;
+      searchTool?: Record<string, unknown> | null;
       error?: string;
     };
 
@@ -299,8 +311,10 @@ export class LiveVoiceController {
         body: JSON.stringify({
           voiceName: this.opts.voiceName,
           language: this.opts.language,
-          history: this.opts.history.slice(-20),
+          history: this.opts.history.slice(-24),
           customInstructions: this.opts.customInstructions || '',
+          enableWebSearch:
+            this.opts.enableWebSearch !== false && !this.disableSearchToolFallback,
         }),
       });
       tokenData = await resp.json().catch(() => ({}));
@@ -346,6 +360,9 @@ export class LiveVoiceController {
           },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          ...(tokenData.webSearchEnabled && tokenData.searchTool
+            ? { tools: [{ functionDeclarations: [tokenData.searchTool] }] }
+            : {}),
           ...(tokenData.systemInstruction
             ? {
                 systemInstruction: {
@@ -356,6 +373,18 @@ export class LiveVoiceController {
         },
       };
       ws.send(JSON.stringify(setupPayload));
+      if (this.setupWatchdog !== null) window.clearTimeout(this.setupWatchdog);
+      this.setupWatchdog = window.setTimeout(() => {
+        this.setupWatchdog = null;
+        if (this.stopped || this.ws !== ws || this.wsReady) return;
+        // If session with search tool hangs during handshake, retry cleanly audio-only
+        if (!this.disableSearchToolFallback && this.opts.enableWebSearch !== false) {
+          this.disableSearchToolFallback = true;
+          void this.openDirectTokenSocket();
+        } else {
+          this.scheduleReconnect('Délai de connexion vocale dépassé.');
+        }
+      }, 5500);
     };
 
     ws.onmessage = async (event) => {
@@ -370,6 +399,10 @@ export class LiveVoiceController {
       }
 
       if (msg.setupComplete && !this.wsReady) {
+        if (this.setupWatchdog !== null) {
+          window.clearTimeout(this.setupWatchdog);
+          this.setupWatchdog = null;
+        }
         this.wsReady = true;
         this.hadReady = true;
         this.retryCount = 0;
@@ -390,6 +423,63 @@ export class LiveVoiceController {
       for (const part of content?.modelTurn?.parts ?? []) {
         if (part?.inlineData?.data && typeof part.inlineData.data === 'string') {
           this.playChunk(part.inlineData.data);
+        }
+      }
+      if (msg.toolCall?.functionCalls?.length) {
+        for (const call of msg.toolCall.functionCalls) {
+          if (call.name === 'search_web') {
+            const query = typeof call.args?.query === 'string' ? call.args.query.trim() : '';
+            this.opts.onSearching?.(query);
+            const searchAbort = new AbortController();
+            const searchTimer = window.setTimeout(() => searchAbort.abort(), 4500);
+            void fetch('/api/live/search', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query, language: this.opts.language }),
+              signal: searchAbort.signal,
+            })
+              .then(async (r) => {
+                window.clearTimeout(searchTimer);
+                const data = await r.json().catch(() => ({}));
+                if (this.stopped || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+                const answer = typeof data.answer === 'string' && data.answer
+                  ? data.answer
+                  : 'Aucun résultat récent trouvé.';
+                if (Array.isArray(data.sources) && data.sources.length > 0) {
+                  this.opts.onSources?.(data.sources);
+                }
+                ws.send(
+                  JSON.stringify({
+                    toolResponse: {
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: { result: answer },
+                        },
+                      ],
+                    },
+                  })
+                );
+              })
+              .catch(() => {
+                window.clearTimeout(searchTimer);
+                if (this.stopped || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+                ws.send(
+                  JSON.stringify({
+                    toolResponse: {
+                      functionResponses: [
+                        {
+                          id: call.id,
+                          name: call.name,
+                          response: { result: 'Aucun résultat immédiat, réponds brièvement selon tes connaissances.' },
+                        },
+                      ],
+                    },
+                  })
+                );
+              });
+          }
         }
       }
       if (content?.interrupted) {
@@ -445,8 +535,9 @@ export class LiveVoiceController {
           type: 'setup',
           voiceName: this.opts.voiceName,
           language: this.opts.language,
-          history: this.opts.history.slice(-20),
+          history: this.opts.history.slice(-24),
           customInstructions: this.opts.customInstructions || '',
+          enableWebSearch: this.opts.enableWebSearch !== false,
         })
       );
     };
@@ -474,6 +565,10 @@ export class LiveVoiceController {
         this.opts.onInputTranscript(msg.text);
       } else if (msg.type === 'outputTranscript' && typeof msg.text === 'string') {
         this.opts.onOutputTranscript(msg.text);
+      } else if (msg.type === 'searching' && typeof msg.query === 'string') {
+        this.opts.onSearching?.(msg.query);
+      } else if (msg.type === 'sources' && Array.isArray(msg.sources)) {
+        this.opts.onSources?.(msg.sources);
       } else if (msg.type === 'interrupted') {
         this.stopPlayback();
         this.opts.onInterrupted();
@@ -650,6 +745,10 @@ export class LiveVoiceController {
   }
 
   private cleanup(): void {
+    if (this.setupWatchdog !== null) {
+      window.clearTimeout(this.setupWatchdog);
+      this.setupWatchdog = null;
+    }
     if (this.retryTimer !== null) {
       window.clearTimeout(this.retryTimer);
       this.retryTimer = null;

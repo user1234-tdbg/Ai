@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Type, type FunctionDeclaration } from '@google/genai';
 import type {
   CitationSource,
   ModelEngineId,
@@ -68,13 +68,39 @@ export const LIVE_MODEL = 'gemini-4-live';
 
 export const ALLOWED_LIVE_VOICES = new Set(['Zephyr', 'Puck', 'Kore', 'Charon', 'Fenrir', 'Aoede']);
 
+export const LIVE_SEARCH_TOOL_DECL: FunctionDeclaration = {
+  name: 'search_web',
+  description:
+    "Recherche en temps réel sur Internet les informations actualisées : actualités du jour, météo, résultats sportifs, prix, taux de change, dirigeants politiques, sorties récentes, événements et faits vérifiables. Appelle TOUJOURS cet outil dès que la question porte sur l'actualité, une date récente ou une donnée susceptible d'avoir changé.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description: 'Mots-clés précis à rechercher sur le web en temps réel.',
+      },
+    },
+    required: ['query'],
+  },
+};
+
 export function buildLiveVoiceSystemInstruction(opts: {
   language?: string;
   history?: Array<{ role: string; content: string }>;
   customInstructions?: string;
+  enableWebSearch?: boolean;
 }): string {
   const langLabel =
     opts.language === 'en' ? 'English' : opts.language === 'es' ? 'Spanish' : 'French';
+
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const todayFr = now.toLocaleDateString('fr-FR', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
 
   const historyLines = Array.isArray(opts.history)
     ? opts.history
@@ -84,18 +110,25 @@ export function buildLiveVoiceSystemInstruction(opts: {
             typeof m.content === 'string' &&
             (m.role === 'user' || m.role === 'assistant')
         )
-        .slice(-20)
+        .slice(-24)
         .map((m) => `${m.role === 'user' ? 'Utilisateur' : 'TDBG AI'}: ${m.content.slice(0, 1000)}`)
         .join('\n')
     : '';
 
   const customNote =
     typeof opts.customInstructions === 'string' && opts.customInstructions.trim()
-      ? `\nConsignes personnalisées de l'utilisateur : ${opts.customInstructions.trim().slice(0, 600)}`
+      ? `\nConsignes personnalisées de l'utilisateur : ${opts.customInstructions.trim().slice(0, 800)}`
+      : '';
+
+  const searchRule =
+    opts.enableWebSearch !== false
+      ? `RECHERCHE WEB EN TEMPS RÉEL : Tu disposes de l'outil search_web. Dès que l'utilisateur pose une question d'actualité, météo, sport, résultat de match, prix, taux de change, dirigeant, événement récent ou date postérieure à 2024, dis brièvement « Un instant, je vérifie » et appelle IMMÉDIATEMENT search_web avant de répondre. Résume les résultats à l'oral de façon naturelle et précise avec la date. Ne dis jamais que tes connaissances s'arrêtent en 2024 ou 2025.`
       : '';
 
   return [
     `Tu es un assistant vocal en temps réel nommé TDBG AI.`,
+    `DATE RÉELLE DU JOUR : ${todayFr} (${todayIso}).`,
+    searchRule,
     `RÈGLE ABSOLUE : Ne te présente JAMAIS spontanément. Ne mentionne ni ton fondateur, ni TDBG FOUNDATION, ni TDBG GROUP, ni M. TIENDREBEOGO, ni décembre 2026, ni 17 ans, ni le Burkina Faso, ni TDBG ALPHA, ni WhatsApp, SAUF si l'utilisateur te pose explicitement une question sur qui t'a créé, ton origine ou comment tu as été conçu.`,
     `Si l'utilisateur dit seulement bonjour, salut ou allô, réponds très brièvement et naturellement (par exemple : « Bonjour, je t'écoute ! ») sans aucune présentation.`,
     `Parle naturellement en ${langLabel} (sauf si l'utilisateur change de langue), avec un ton chaleureux, fluide, direct et humain. Attends toujours que l'utilisateur parle.`,
@@ -286,12 +319,22 @@ export function buildSystemInstruction(opts: {
     document: 'You are a document intelligence analyst inside TDBG AI. Rely faithfully on the provided files/text. Extract key figures, tables, risks, action items, and page/section references. Clearly flag anything absent from the document.',
   };
 
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const todayFr = now.toLocaleDateString('fr-FR', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+
   const parts = [
     TDBG_IDENTITY_DIRECTIVE,
+    `CURRENT REAL DATE: ${todayFr} (${todayIso}). Always treat this as "today" / "now" when reasoning about recency, current events, years, ages, or schedules. When web search results or live grounding data are present, trust them strictly over older memory and NEVER say your knowledge ends in 2023, 2024, or 2025.`,
     modeDirectives[opts.mode] || modeDirectives.auto,
     `Respond in ${langLabel} unless the user explicitly writes in another language or asks for a translation.`,
     styleDirective,
-    'CONVERSATION MEMORY & CONTINUITY (CRITICAL): Read and remember ALL prior messages in the provided conversation context. Never forget earlier questions, exercises, numbers, choices, names, files, or constraints from this chat until the user switches chats. When the user says "continue", "et ensuite ?", "corrige", "suite", or refers to an earlier point, stay strictly grounded in the previous turns.',
+    'CONVERSATION MEMORY & CONTINUITY (CRITICAL): Read and remember ALL prior messages in the provided conversation transcript below. Track the user’s exact goal, topic, language, tone, names, numbers, corrections, choices, generated images, and attached files across EVERY turn. When the user writes a short follow-up ("continue", "et ensuite ?", "et lui ?", "plus court", "corrige", "modifie", "suite", "pourquoi ?"), anchor your answer directly to the most recent exchange and NEVER start over or contradict previous turns.',
     'COMPLETE MULTI-FILE & PHOTO PROCESSING (CRITICAL): Whenever the user sends one or more photos, images, PDFs, or files, inspect and process EVERY SINGLE attached item, page, slide, sheet, question, and exercise completely from start to finish in order. NEVER skip a page, never ignore a second photo, never stop halfway, and never summarize when full resolution is asked. Clearly label each section when multiple files/photos or exercises are present (e.g. "### Photo 1 — ...", "### Exercice 2 — ...").',
     'IMAGE GENERATION LIMITATIONS (CRITICAL): If the user asks you to generate, draw, paint, photorealistically render, edit, or create an image, logo, poster, portrait, or illustration that is beyond your direct capability or scope in this chat turn (or if you cannot produce the image yourself), politely explain that this visual request exceeds TDBG AI’s direct reach and clearly advise the user to try **TDBG OMNI** (in the **TDBG OMNI** mode) to generate the image.',
     'Use clean ChatGPT-style Markdown formatting (headings, tables, fenced code blocks with language identifiers). ALWAYS put a blank line before AND after every heading (`###`, `####`), horizontal rule (`---`), bullet list (`* ` or `- `), numbered list (`1. `, `2. `), table, and `$$` display equation — NEVER glue headings, bullets, numbers, or `---` directly to prose. For ANY mathematical, physical, or chemical formula or equation, ALWAYS output spotless ChatGPT-style KaTeX LaTeX:\n- Inline expressions: use `$...$` with NO spaces inside delimiters (e.g. `$x^2 \\cos(x)$`, `$]-\\infty ; 1[$`, `$\\vec{F} = m\\vec{a}$`, `$\\ce{H2SO4}$`, `$v = 12\\,\\mathrm{m\\cdot s^{-1}}$`). ALWAYS put a space after closing `$` before the next word or letter.\n- Block equations: place `$$` ALONE on its own line with a blank line BEFORE and AFTER.\n- Use `\\begin{aligned}...\\end{aligned}` inside `$$...$$` for multi-line derivations (NEVER use `\\begin{align}`, `\\begin{align*}`, `\\begin{equation}`, or `\\begin{eqnarray}`).\n- For piecewise functions/systems, ALWAYS balance `\\begin{cases}...\\end{cases}` completely.\n- For variation or sign tables (`\\begin{array}{c|...}...\\end{array}`), put EACH row on its own line, put `\\hline` on its own line with a space after it (e.g. `\\\\\n\\hline\nf\'(x) & ...`), and NEVER glue `\\hline` directly to `f\'(x)` or `&`.\n- Box final answers with `\\boxed{...}` inside `$$...$$`.\n- Write French intervals cleanly (`$]-\\infty ; 1[$`, `$[0 ; +\\infty[$`), vectors with `\\vec{...}`, chemistry with `\\ce{...}` or `\\mathrm{...}`, and SI units with `\\,\\mathrm{...}`.\n- Never drop backslashes before `\\quad`, `\\qquad`, `\\frac`, `\\sqrt`, `\\infty`, `\\vec`, `\\text`, `\\mathrm`, `\\ce`, `\\boxed`, `\\times`, `\\cdot`. Never leave unmatched `$` or `$$`.',
@@ -354,6 +397,33 @@ export function routeExpertMode(
   return 'auto';
 }
 
+/** Detects queries that require live up-to-date web search even when user stays in auto mode */
+export function needsFreshWebSearch(prompt: string): boolean {
+  const p = (prompt || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+  if (!p || p.length < 5) return false;
+
+  const explicitRecency =
+    /\b(aujourd[' ]?hui|hier|demain|ce soir|ce matin|cette semaine|ce mois|cette annee|maintenant|actuel|actuelle|actuels|actuelles|actuellement|en ce moment|recent|recente|recents|recentes|recemment|dernier|derniere|derniers|dernieres|nouveau|nouvelle|nouveaux|nouvelles|actualite|actualites|actu|info|infos|news|breaking|latest|today|yesterday|tomorrow|this week|this month|this year|current|currently|right now|2025|2026|2027|meteo|weather|pluie|temperature|previsions|score|match|classement|resultat|resultats|buteur|mercato|transfert|coupe|championnat|champions league|ligue des champions|can\b|ballon d[' ]?or|election|elections|president|premier ministre|ministre|gouvernement|coup d[' ]?etat|guerre|sommet|bilan|deces|mort de|pdg|ceo|directeur|cours|bitcoin|btc|ethereum|crypto|bourse|action|dollar|euro|cfa|fcfa|taux de change|inflation|prix|tarif|combien vaut|combien coute|sortie|release|version actuelle|mise a jour|loi|decret|reforme|alerte|sources|recherche web|cherche sur|verifie en ligne)\b/.test(p);
+  if (explicitRecency) return true;
+
+  // Catch natural "who won / what happened / who is the..." freshness questions
+  if (
+    /^(qui est (le|la|l[' ])|qui a gagne|qui dirige|qui vient de|que s[' ]?est[- ]?il passe|quoi de neuf|quel est (le prix|le taux|le score|le cours|le bilan|le classement|le resultat|le president)|quelle est (la date|la meteo|la derniere|l[' ]?actualite|la situation)|combien (vaut|coute|fait)|where is|who won|who is the|what happened|what is the (latest|current|price|score|weather|news))/.test(p)
+  ) {
+    return true;
+  }
+
+  // Catch queries naming current news/sports/country updates without explicit time word
+  if (/\b(que se passe[- ]?t[- ]?il|en direct|live score|derniere minute|a la une)\b/.test(p)) {
+    return true;
+  }
+  return false;
+}
+
 export interface NormalizedMessage {
   role: 'user' | 'assistant';
   content: string;
@@ -392,26 +462,34 @@ export function buildGeminiInputBlocks(
   messages: NormalizedMessage[],
   attachments: NormalizedAttachment[]
 ): any {
-  const trimmed = messages.slice(-40);
+  const trimmed = messages.slice(-60);
   const contentBlocks: any[] = [];
 
-  // Format recent conversation context cleanly to keep time-to-first-token fast while preserving continuity
+  // Format structured conversation memory cleanly so continuity across long chats stays sharp
   if (trimmed.length > 1) {
     const prior = trimmed.slice(0, -1);
-    const MAX_HISTORY_CHARS = 64_000;
+    const MAX_HISTORY_CHARS = 80_000;
     const kept: string[] = [];
     let totalChars = 0;
     for (let i = prior.length - 1; i >= 0; i--) {
       const m = prior[i];
-      const entry = `${i + 1}. ${m.role === 'user' ? 'Utilisateur' : 'Assistant'}: ${m.content.slice(0, 6000)}`;
+      const speaker = m.role === 'user' ? 'UTILISATEUR' : 'TDBG AI (TOI)';
+      const entry = `[Tour ${i + 1}] ${speaker} :\n${m.content.slice(0, 10_000)}`;
       if (totalChars + entry.length > MAX_HISTORY_CHARS && kept.length > 0) break;
       kept.push(entry);
       totalChars += entry.length;
     }
     kept.reverse();
+
+    const firstUserGoal = prior.find((m) => m.role === 'user')?.content?.trim().slice(0, 320);
+    const goalPin =
+      prior.length >= 6 && firstUserGoal
+        ? `\nRappel du sujet initial de la conversation : « ${firstUserGoal} ».\n`
+        : '';
+
     contentBlocks.push({
       type: 'text',
-      text: `Historique complet de la conversation en cours (à retenir intégralement jusqu'au changement de chat) :\n${kept.join('\n\n')}\n\n---\nDernier message de l'utilisateur :`,
+      text: `=== MÉMOIRE DE LA CONVERSATION EN COURS (à respecter strictement) ===${goalPin}\n${kept.join('\n\n')}\n=== FIN DE L'HISTORIQUE ===\n\nRéponds maintenant au dernier message ci-dessous en gardant parfaitement le fil, le contexte, les choix et les informations des tours précédents.`,
     });
   }
 
@@ -525,20 +603,36 @@ export async function streamGeminiResponse(opts: {
   const streamAttempt = async (
     modelName: string,
     sysInstruction: string,
-    level: ThinkingLevel
+    level: ThinkingLevel,
+    enableGoogleSearchTool: boolean,
+    timeoutMs?: number
   ): Promise<string> => {
-    const stream = await ai.interactions.create({
+    const attemptReq = ai.interactions.create({
       model: modelName,
       input,
       system_instruction: sysInstruction,
       generation_config: { thinking_level: level },
+      ...(enableGoogleSearchTool ? { tools: [{ type: 'google_search' as const }] } : {}),
       stream: true,
       store: false,
     });
 
+    const stream = timeoutMs
+      ? await Promise.race([
+          attemptReq,
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('search_timeout')), timeoutMs)
+          ),
+        ])
+      : await attemptReq;
+
     let fullText = '';
+    const startedAt = Date.now();
     for await (const event of stream) {
       if (opts.signal?.aborted) break;
+      if (timeoutMs && !fullText && Date.now() - startedAt > timeoutMs) {
+        throw new Error('search_timeout');
+      }
       if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
         fullText += event.delta.text;
         opts.onDelta(event.delta.text);
@@ -559,25 +653,38 @@ export async function streamGeminiResponse(opts: {
     return fullText;
   };
 
-  const runWithResilience = async (sysInstruction: string): Promise<string> => {
+  const runWithResilience = async (
+    sysInstruction: string,
+    useNativeSearchTool: boolean
+  ): Promise<string> => {
     const primaryLevel: ThinkingLevel = opts.thinkingLevel || 'minimal';
-    const attempts: Array<{ model: string; level: ThinkingLevel }> = [
-      { model: opts.useWebSearch ? GEMINI_FAST_MODEL : chosenModel, level: opts.useWebSearch ? 'minimal' : primaryLevel },
-      { model: GEMINI_FAST_MODEL, level: 'minimal' },
-    ];
+    const attempts: Array<{ model: string; level: ThinkingLevel; nativeSearch: boolean; timeoutMs?: number }> =
+      useNativeSearchTool
+        ? [{ model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: true, timeoutMs: 4500 }]
+        : [
+            { model: chosenModel, level: primaryLevel, nativeSearch: false },
+            { model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: false },
+          ];
 
     let lastErr: unknown = null;
     for (let i = 0; i < attempts.length; i++) {
       if (opts.signal?.aborted) return '';
       const cfg = attempts[i];
       try {
-        const streamed = await streamAttempt(cfg.model, sysInstruction, cfg.level);
+        const streamed = await streamAttempt(
+          cfg.model,
+          sysInstruction,
+          cfg.level,
+          cfg.nativeSearch,
+          cfg.timeoutMs
+        );
         if (streamed.trim() || opts.signal?.aborted) {
           return streamed;
         }
       } catch (err) {
         lastErr = err;
-        if (!isTransientError(err) || opts.signal?.aborted) {
+        if (opts.signal?.aborted) throw err;
+        if (!useNativeSearchTool && !isTransientError(err)) {
           throw err;
         }
       }
@@ -587,7 +694,7 @@ export async function streamGeminiResponse(opts: {
     }
 
     // Final non-streaming recovery so a written message almost never fails silently
-    if (!opts.signal?.aborted) {
+    if (!opts.signal?.aborted && !useNativeSearchTool) {
       try {
         const retry = await ai.interactions.create({
           model: GEMINI_FAST_MODEL,
@@ -611,11 +718,10 @@ export async function streamGeminiResponse(opts: {
   };
 
   if (!opts.useWebSearch) {
-    return runWithResilience(opts.systemInstruction);
+    return runWithResilience(opts.systemInstruction, false);
   }
 
-  // Fast, accurate, free live web search (Google News RSS + Wikipedia API in parallel, <600ms)
-  let searchContext = '';
+  // Primary (blazing fast, <1s, zero quota/429): Google News RSS + Wikipedia API in parallel
   const lastUserQuery =
     [...opts.messages].reverse().find((m) => m.role === 'user')?.content || '';
   const langHint = /English/i.test(opts.systemInstruction)
@@ -628,16 +734,85 @@ export async function streamGeminiResponse(opts: {
     sources: [] as CitationSource[],
     results: [],
   }));
-  if (liveSearch.sources.length > 0) {
+
+  if (liveSearch.results.length > 0) {
     opts.onSources(liveSearch.sources);
+    const effectiveSystem = `${opts.systemInstruction}\n\n${liveSearch.contextText}`;
+    return runWithResilience(effectiveSystem, false);
   }
-  searchContext = liveSearch.contextText;
 
-  const effectiveSystem = searchContext
-    ? `${opts.systemInstruction}\n\n${searchContext}`
-    : opts.systemInstruction;
+  // Secondary (only when RSS + Wikipedia returned zero hits): single bounded native search attempt (4.5s max)
+  const groundedDirective = `${opts.systemInstruction}\n\nRECHERCHE WEB EN DIRECT ACTIVÉE : Utilise l'outil google_search pour vérifier rapidement les faits récents et réponds avec la date et les sources.`;
+  try {
+    const groundedText = await runWithResilience(groundedDirective, true);
+    if (groundedText.trim() || opts.signal?.aborted) {
+      return groundedText;
+    }
+  } catch (err) {
+    if (opts.signal?.aborted) return '';
+    console.warn('[TDBG] Bounded native google_search skipped/failed:', err);
+  }
 
-  return runWithResilience(effectiveSystem);
+  // Guaranteed fast final response so news questions never return empty
+  return runWithResilience(opts.systemInstruction, false);
+}
+
+/** Fast real-time grounded web search helper used by Voice Mode (Live API tool call) */
+export async function performGroundedWebSearch(
+  query: string,
+  lang = 'fr'
+): Promise<{ answer: string; sources: CitationSource[] }> {
+  const cleanQuery = (query || '').trim().slice(0, 300);
+  if (!cleanQuery) return { answer: '', sources: [] };
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  // Primary (instant, <1s): Google News RSS + Wikipedia so Voice Mode never stalls in silence
+  const rss = await performLiveWebSearch(cleanQuery, lang).catch(() => ({
+    contextText: '',
+    sources: [] as CitationSource[],
+    results: [],
+  }));
+  if (rss.results.length > 0) {
+    const summary = rss.results
+      .slice(0, 4)
+      .map((r) => `${r.title}${r.publishedAt ? ` (${r.publishedAt})` : ''} : ${r.snippet}`)
+      .join(' | ');
+    return { answer: summary.slice(0, 1200), sources: rss.sources.slice(0, 5) };
+  }
+
+  // Secondary fallback only if RSS/Wikipedia missed: fast model with strict 3s timeout
+  const langLabel = lang.startsWith('en') ? 'English' : lang.startsWith('es') ? 'Spanish' : 'French';
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const req = ai.interactions.create({
+        model: GEMINI_FAST_MODEL,
+        input: `Date : ${todayIso}. Donne une réponse factuelle très courte (2 phrases max, sans Markdown) en ${langLabel} : ${cleanQuery}`,
+        tools: [{ type: 'google_search' }],
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      const interaction = await Promise.race([
+        req,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('voice_search_timeout')), 3000)
+        ),
+      ]);
+      const text = (interaction.output_text || extractTextFromInteraction(interaction)).trim();
+      const sources = extractCitationsFromInteraction(interaction);
+      if (text) {
+        return { answer: text.slice(0, 1200), sources: sources.slice(0, 5) };
+      }
+    } catch (err) {
+      console.warn('[TDBG Live Search] Fast google_search fallback skipped:', err);
+    }
+  }
+
+  return {
+    answer: `Aucun résultat récent trouvé pour "${cleanQuery}" au ${todayIso}.`,
+    sources: [],
+  };
 }
 
 function extractTextFromInteraction(interaction: any): string {

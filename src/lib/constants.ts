@@ -12,6 +12,9 @@ export interface PlanDefinition {
   name: string;
   tagline: string;
   priceMonthly: string;
+  priceFcfa: string;
+  priceEur: string;
+  amountFcfa: number;
   dailyMessages: number;
   dailyFusion: string;
   maxFileSize: string;
@@ -19,12 +22,18 @@ export interface PlanDefinition {
   highlighted?: boolean;
 }
 
+export const BILLING_WHATSAPP_NUMBER = '22605991488';
+
+// Official fixed CFA parity: 1 € = 655,957 FCFA — progression ×3 starting at 10 000 FCFA
 export const PLANS: PlanDefinition[] = [
   {
     id: 'free',
     name: 'Gratuit',
     tagline: 'Pour découvrir TDBG AI',
-    priceMonthly: '0 €',
+    priceMonthly: '0 FCFA / 0 €',
+    priceFcfa: '0 FCFA',
+    priceEur: '0 €',
+    amountFcfa: 0,
     dailyMessages: 25,
     dailyFusion: '3 / jour',
     maxFileSize: '5 Mo',
@@ -39,7 +48,10 @@ export const PLANS: PlanDefinition[] = [
     id: 'standard',
     name: 'Standard',
     tagline: 'Pour un usage quotidien',
-    priceMonthly: '12 €',
+    priceMonthly: '10 000 FCFA / 15,25 €',
+    priceFcfa: '10 000 FCFA',
+    priceEur: '15,25 €',
+    amountFcfa: 10000,
     dailyMessages: 120,
     dailyFusion: '15 / jour',
     maxFileSize: '10 Mo',
@@ -54,7 +66,10 @@ export const PLANS: PlanDefinition[] = [
     id: 'premium',
     name: 'Premium',
     tagline: 'Pour créateurs et pros',
-    priceMonthly: '24 €',
+    priceMonthly: '30 000 FCFA / 45,73 €',
+    priceFcfa: '30 000 FCFA',
+    priceEur: '45,73 €',
+    amountFcfa: 30000,
     dailyMessages: 400,
     dailyFusion: '50 / jour',
     maxFileSize: '25 Mo',
@@ -70,7 +85,10 @@ export const PLANS: PlanDefinition[] = [
     id: 'ultimate',
     name: 'Ultimate',
     tagline: 'Pour équipes intensives',
-    priceMonthly: '49 €',
+    priceMonthly: '90 000 FCFA / 137,20 €',
+    priceFcfa: '90 000 FCFA',
+    priceEur: '137,20 €',
+    amountFcfa: 90000,
     dailyMessages: 1500,
     dailyFusion: 'Illimité (fair use)',
     maxFileSize: '50 Mo',

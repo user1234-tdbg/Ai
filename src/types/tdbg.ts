@@ -105,13 +105,30 @@ export interface MemoryFact {
   createdAt: number;
 }
 
+export type AccentColorId = 'default' | 'emerald' | 'blue' | 'purple' | 'slate';
+export type VoiceId = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Aoede' | 'Fenrir';
+
 export interface UserProfile {
   name: string;
   email: string;
   role: string;
   plan: SubscriptionPlanId;
   language: 'fr' | 'en' | 'es';
+  spokenLanguage?: 'auto' | 'fr' | 'en' | 'es';
   theme: 'dark' | 'light';
+  themeMode?: 'system' | 'dark' | 'light';
+  accentColor?: AccentColorId;
+  voiceName?: VoiceId;
+  voiceWebSearch?: boolean;
+  voiceCaptions?: boolean;
+  autoWebSearch?: boolean;
+  showFollowUps?: boolean;
+  alwaysShowCode?: boolean;
+  personalityTraits?: string[];
+  allowModelImprovement?: boolean;
+  notifyResponses?: boolean;
+  notifyTasks?: boolean;
+  notifySound?: boolean;
   customInstructions: string;
   memoryEnabled: boolean;
   memoryFacts: MemoryFact[];

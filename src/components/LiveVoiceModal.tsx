@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Captions,
   Check,
+  Globe,
   Mic,
   MicOff,
   RotateCcw,
@@ -11,6 +12,7 @@ import {
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 import {
   LiveVoiceController,
+  type LiveSearchSource,
   type LiveTranscriptTurn,
   type LiveVoiceStatus,
 } from '../lib/liveVoice.ts';
@@ -30,6 +32,9 @@ interface LiveVoiceModalProps {
   language: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   customInstructions?: string;
+  defaultVoice?: string;
+  defaultCaptions?: boolean;
+  enableWebSearch?: boolean;
   prewarmedStream?: MediaStream | null;
 }
 
@@ -39,16 +44,21 @@ export function LiveVoiceModal({
   language,
   history,
   customInstructions,
+  defaultVoice = 'Zephyr',
+  defaultCaptions = true,
+  enableWebSearch = true,
   prewarmedStream,
 }: LiveVoiceModalProps) {
   const [status, setStatus] = useState<LiveVoiceStatus>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
-  const [voiceName, setVoiceName] = useState('Zephyr');
+  const [voiceName, setVoiceName] = useState(defaultVoice);
   const [voiceMenuOpen, setVoiceMenuOpen] = useState(false);
-  const [showCaptions, setShowCaptions] = useState(true);
+  const [showCaptions, setShowCaptions] = useState(defaultCaptions);
   const [captionText, setCaptionText] = useState('');
   const [captionRole, setCaptionRole] = useState<'user' | 'assistant'>('assistant');
+  const [searchingQuery, setSearchingQuery] = useState<string | null>(null);
+  const [liveSources, setLiveSources] = useState<LiveSearchSource[]>([]);
 
   const controllerRef = useRef<LiveVoiceController | null>(null);
   const orbRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +94,7 @@ export function LiveVoiceModal({
         language,
         history,
         customInstructions,
+        enableWebSearch,
         prewarmedStream: streamOverride,
         onStatus: (nextStatus, err) => {
           setStatus(nextStatus);
@@ -98,14 +109,23 @@ export function LiveVoiceModal({
           if (pendingUserRef.current.trim()) {
             flushPending('user');
           }
+          setSearchingQuery(null);
           pendingAssistantRef.current += chunk;
           setCaptionRole('assistant');
           setCaptionText(pendingAssistantRef.current.trim().slice(-260));
         },
+        onSearching: (q) => {
+          setSearchingQuery(q || 'actualité en direct');
+        },
+        onSources: (sources) => {
+          setLiveSources(sources.slice(0, 4));
+        },
         onInterrupted: () => {
+          setSearchingQuery(null);
           flushPending('assistant');
         },
         onTurnComplete: () => {
+          setSearchingQuery(null);
           flushPending();
         },
         onLevels: (inputLvl, outputLvl) => {
@@ -117,7 +137,7 @@ export function LiveVoiceModal({
       controllerRef.current = controller;
       void controller.connect();
     },
-    [customInstructions, flushPending, history, language]
+    [customInstructions, enableWebSearch, flushPending, history, language]
   );
 
   // Start / stop session with modal open state
@@ -125,10 +145,14 @@ export function LiveVoiceModal({
     if (!open) return;
     turnsRef.current = [];
     setMuted(false);
+    setSearchingQuery(null);
+    setLiveSources([]);
+    setVoiceName(defaultVoice);
+    setShowCaptions(defaultCaptions);
 
     // Defer socket creation by one micro-tick so React StrictMode double-mount cancels before opening a throwaway WS
     const bootTimer = window.setTimeout(() => {
-      startSession(voiceName, prewarmedStream);
+      startSession(defaultVoice, prewarmedStream);
     }, 30);
 
     const animate = () => {
@@ -349,13 +373,39 @@ export function LiveVoiceModal({
           {statusText}
         </p>
 
+        {/* Live web search indicator */}
+        {searchingQuery && status !== 'error' && (
+          <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#10A37F]/30 bg-[#10A37F]/10 px-3.5 py-1.5 text-xs font-medium text-[#10A37F]">
+            <Globe className="h-3.5 w-3.5 animate-spin" />
+            <span className="max-w-[260px] truncate">Recherche en direct : {searchingQuery}</span>
+          </div>
+        )}
+
         {/* Live captions */}
         {showCaptions && captionText && status !== 'error' && (
-          <div className="mt-5 max-w-xl rounded-2xl bg-black/4 px-5 py-3 text-center text-[15px] leading-relaxed text-[#0D0D0D] dark:bg-white/6 dark:text-[#ECECEC]">
+          <div className="mt-4 max-w-xl rounded-2xl bg-black/4 px-5 py-3 text-center text-[15px] leading-relaxed text-[#0D0D0D] dark:bg-white/6 dark:text-[#ECECEC]">
             <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#8E8E8E]">
               {captionRole === 'user' ? 'Vous' : 'TDBG AI'}
             </span>
             {captionText}
+          </div>
+        )}
+
+        {/* Live web sources */}
+        {liveSources.length > 0 && status !== 'error' && (
+          <div className="mt-3 flex max-w-xl flex-wrap items-center justify-center gap-1.5">
+            {liveSources.map((s) => (
+              <a
+                key={s.url}
+                href={s.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-black/10 bg-black/4 px-2.5 py-1 text-[11px] text-[#5D5D5D] transition-colors hover:bg-black/8 dark:border-white/10 dark:bg-white/6 dark:text-[#B4B4B4] dark:hover:bg-white/12"
+              >
+                <Globe className="h-3 w-3 shrink-0" />
+                <span className="truncate">{s.title || s.url.replace(/^https?:\/\//, '')}</span>
+              </a>
+            ))}
           </div>
         )}
 

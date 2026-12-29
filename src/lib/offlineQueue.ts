@@ -17,6 +17,7 @@ export interface OfflineQueuedMessage {
   deepAnalysis: boolean;
   imageMode: boolean;
   aspectRatio: '1:1' | '16:9' | '9:16' | '4:3';
+  imageQuality?: 'normal' | 'hyper_realistic';
   forceImageGen?: boolean;
   createdAt: number;
   /** Only kept when small enough for localStorage (< 350KB total base64) */
