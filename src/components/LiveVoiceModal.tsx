@@ -29,6 +29,7 @@ const VOICE_OPTIONS = [
 interface LiveVoiceModalProps {
   open: boolean;
   onClose: (transcript: LiveTranscriptTurn[]) => void;
+  onSaveTurns?: (transcript: LiveTranscriptTurn[]) => void;
   language: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   customInstructions?: string;
@@ -41,11 +42,12 @@ interface LiveVoiceModalProps {
 export function LiveVoiceModal({
   open,
   onClose,
+  onSaveTurns,
   language,
   history,
   customInstructions,
   defaultVoice = 'Zephyr',
-  defaultCaptions = true,
+  defaultCaptions = false,
   enableWebSearch = true,
   prewarmedStream,
 }: LiveVoiceModalProps) {
@@ -68,17 +70,44 @@ export function LiveVoiceModal({
   const turnsRef = useRef<LiveTranscriptTurn[]>([]);
   const pendingUserRef = useRef('');
   const pendingAssistantRef = useRef('');
+  const pendingSourcesRef = useRef<LiveSearchSource[]>([]);
+  const onSaveTurnsRef = useRef(onSaveTurns);
+  const closedManuallyRef = useRef(false);
 
-  const flushPending = useCallback((role?: 'user' | 'assistant') => {
-    if ((!role || role === 'user') && pendingUserRef.current.trim()) {
-      turnsRef.current.push({ role: 'user', text: pendingUserRef.current.trim() });
-      pendingUserRef.current = '';
-    }
-    if ((!role || role === 'assistant') && pendingAssistantRef.current.trim()) {
-      turnsRef.current.push({ role: 'assistant', text: pendingAssistantRef.current.trim() });
-      pendingAssistantRef.current = '';
+  onSaveTurnsRef.current = onSaveTurns;
+
+  const emitTurns = useCallback(() => {
+    if (turnsRef.current.length > 0) {
+      onSaveTurnsRef.current?.([...turnsRef.current]);
     }
   }, []);
+
+  const flushPending = useCallback(
+    (role?: 'user' | 'assistant', shouldEmit = true) => {
+      let changed = false;
+      if ((!role || role === 'user') && pendingUserRef.current.trim()) {
+        turnsRef.current.push({ role: 'user', text: pendingUserRef.current.trim() });
+        pendingUserRef.current = '';
+        changed = true;
+      }
+      if ((!role || role === 'assistant') && pendingAssistantRef.current.trim()) {
+        const sources =
+          pendingSourcesRef.current.length > 0 ? [...pendingSourcesRef.current] : undefined;
+        turnsRef.current.push({
+          role: 'assistant',
+          text: pendingAssistantRef.current.trim(),
+          sources,
+        });
+        pendingAssistantRef.current = '';
+        pendingSourcesRef.current = [];
+        changed = true;
+      }
+      if (changed && shouldEmit) {
+        emitTurns();
+      }
+    },
+    [emitTurns]
+  );
 
   const startSession = useCallback(
     (selectedVoice: string, streamOverride?: MediaStream | null) => {
@@ -88,6 +117,7 @@ export function LiveVoiceModal({
       setCaptionText('');
       pendingUserRef.current = '';
       pendingAssistantRef.current = '';
+      pendingSourcesRef.current = [];
 
       const controller = new LiveVoiceController({
         voiceName: selectedVoice,
@@ -101,6 +131,9 @@ export function LiveVoiceModal({
           if (err) setErrorMsg(err);
         },
         onInputTranscript: (chunk) => {
+          if (pendingAssistantRef.current.trim()) {
+            flushPending('assistant');
+          }
           pendingUserRef.current += chunk;
           setCaptionRole('user');
           setCaptionText(pendingUserRef.current.trim().slice(-220));
@@ -118,7 +151,9 @@ export function LiveVoiceModal({
           setSearchingQuery(q || 'actualité en direct');
         },
         onSources: (sources) => {
-          setLiveSources(sources.slice(0, 4));
+          const limited = sources.slice(0, 4);
+          pendingSourcesRef.current = limited;
+          setLiveSources(limited);
         },
         onInterrupted: () => {
           setSearchingQuery(null);
@@ -144,11 +179,21 @@ export function LiveVoiceModal({
   useEffect(() => {
     if (!open) return;
     turnsRef.current = [];
+    pendingUserRef.current = '';
+    pendingAssistantRef.current = '';
+    pendingSourcesRef.current = [];
+    closedManuallyRef.current = false;
     setMuted(false);
     setSearchingQuery(null);
     setLiveSources([]);
     setVoiceName(defaultVoice);
     setShowCaptions(defaultCaptions);
+
+    const handlePageHide = () => {
+      flushPending(undefined, true);
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('beforeunload', handlePageHide);
 
     // Defer socket creation by one micro-tick so React StrictMode double-mount cancels before opening a throwaway WS
     const bootTimer = window.setTimeout(() => {
@@ -174,8 +219,13 @@ export function LiveVoiceModal({
     rafRef.current = requestAnimationFrame(animate);
 
     return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('beforeunload', handlePageHide);
       window.clearTimeout(bootTimer);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      if (!closedManuallyRef.current) {
+        flushPending(undefined, true);
+      }
       controllerRef.current?.disconnect();
       controllerRef.current = null;
     };
@@ -185,7 +235,8 @@ export function LiveVoiceModal({
   if (!open) return null;
 
   const handleClose = () => {
-    flushPending();
+    closedManuallyRef.current = true;
+    flushPending(undefined, false);
     controllerRef.current?.disconnect();
     controllerRef.current = null;
     const saved = [...turnsRef.current];

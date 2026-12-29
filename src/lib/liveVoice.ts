@@ -9,6 +9,7 @@ export type LiveVoiceStatus =
 export interface LiveTranscriptTurn {
   role: 'user' | 'assistant';
   text: string;
+  sources?: LiveSearchSource[];
 }
 
 export interface LiveSearchSource {

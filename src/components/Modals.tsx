@@ -977,7 +977,7 @@ export function SettingsModal({
                   <p className="text-[11px] text-[#8E8E8E]">Affiche la transcription pendant l’appel vocal</p>
                 </div>
                 <ToggleSwitch
-                  checked={profile.voiceCaptions !== false}
+                  checked={profile.voiceCaptions === true}
                   onChange={(next) => onUpdateProfile({ voiceCaptions: next })}
                   label="Sous-titres en direct"
                 />

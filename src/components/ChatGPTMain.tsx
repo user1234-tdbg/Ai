@@ -706,6 +706,15 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const streamingRef = useRef(streaming);
   const feedbackRef = useRef<Record<string, 'up' | 'down'>>(feedback);
   const drainingQueueRef = useRef(false);
+  const voiceSessionRef = useRef<{
+    convId: string;
+    startedAt: number;
+    createdAt: number;
+    baseMessages: ChatMessage[];
+    title?: string;
+    mode: ModelEngineId;
+    isFusion: boolean;
+  } | null>(null);
   const sendMessageRef = useRef<
     (textOverride?: string, historyOverride?: ChatMessage[]) => Promise<void>
   >(async () => {});
@@ -1901,6 +1910,75 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     [startDictation, googleUser?.uid, activeMode]
   );
 
+  const ensureVoiceSession = useCallback(() => {
+    if (voiceSessionRef.current) return voiceSessionRef.current;
+    const now = Date.now();
+    const conv = conversationRef.current;
+    const baseMessages = [...localMessagesRef.current];
+    const mode: ModelEngineId =
+      activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
+        ? 'auto'
+        : activeMode;
+    const session = {
+      convId: conv?.id || `c_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      startedAt: now,
+      createdAt: conv?.createdAt || now,
+      baseMessages,
+      title: baseMessages.length > 0 ? conv?.title : undefined,
+      mode,
+      isFusion: activeMode === 'fusion',
+    };
+    voiceSessionRef.current = session;
+    return session;
+  }, [activeMode]);
+
+  const persistVoiceTurns = useCallback(
+    (turns: LiveTranscriptTurn[], finalize: boolean) => {
+      if (turns.length === 0) return;
+      const session = ensureVoiceSession();
+      const voiceMessages: ChatMessage[] = turns.map((t, i) => ({
+        id: `v_${session.startedAt}_${i}`,
+        role: t.role,
+        content: t.text,
+        createdAt: session.startedAt + i,
+        resolvedModelName: t.role === 'assistant' ? 'TDBG AI Live' : undefined,
+        sources:
+          t.role === 'assistant' && t.sources && t.sources.length > 0
+            ? t.sources.map((s) => ({
+                title: s.title || s.url.replace(/^https?:\/\//, ''),
+                url: s.url,
+              }))
+            : undefined,
+      }));
+      const merged = [...session.baseMessages, ...voiceMessages];
+      const title =
+        session.title ||
+        (turns.find((t) => t.role === 'user')?.text || 'Conversation vocale').slice(0, 48);
+
+      setLocalMessages(merged);
+      if (finalize) {
+        stickBottomRef.current = true;
+      }
+      onSaveConversation({
+        id: session.convId,
+        title,
+        createdAt: session.createdAt,
+        updatedAt: Date.now(),
+        mode: session.mode,
+        isFusion: session.isFusion,
+        messages: merged,
+      });
+    },
+    [ensureVoiceSession, onSaveConversation]
+  );
+
+  const handleSaveVoiceTurns = useCallback(
+    (turns: LiveTranscriptTurn[]) => {
+      persistVoiceTurns(turns, false);
+    },
+    [persistVoiceTurns]
+  );
+
   const handleCloseVoice = useCallback(
     (turns: LiveTranscriptTurn[]) => {
       setVoiceOpen(false);
@@ -1908,57 +1986,21 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         prev?.getTracks().forEach((t) => t.stop());
         return null;
       });
-      if (turns.length === 0) return;
-
-      const now = Date.now();
-      const convId =
-        conversation?.id || `c_${now}_${Math.random().toString(36).slice(2, 6)}`;
-      const voiceMessages: ChatMessage[] = turns.map((t, i) => ({
-        id: `v_${now}_${i}`,
-        role: t.role,
-        content: t.text,
-        createdAt: now + i,
-        resolvedModelName: t.role === 'assistant' ? 'TDBG AI Live' : undefined,
-      }));
-      const merged = [...localMessages, ...voiceMessages];
-      const title =
-        localMessages.length === 0
-          ? (turns.find((t) => t.role === 'user')?.text || 'Conversation vocale').slice(0, 48)
-          : conversation?.title || 'Chat';
-
-      setLocalMessages(merged);
-      stickBottomRef.current = true;
-      onSaveConversation({
-        id: convId,
-        title,
-        createdAt: conversation?.createdAt || now,
-        updatedAt: Date.now(),
-        mode:
-          activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
-            ? 'auto'
-            : activeMode,
-        isFusion: activeMode === 'fusion',
-        messages: merged,
-      });
-      if (turns.some((t) => t.role === 'assistant')) {
-        void logAnalyticsEvent(
-          googleUser?.uid,
-          'chat_message',
-          activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
-            ? 'auto'
-            : activeMode
-        );
+      if (turns.length > 0) {
+        persistVoiceTurns(turns, true);
+        if (turns.some((t) => t.role === 'assistant')) {
+          void logAnalyticsEvent(
+            googleUser?.uid,
+            'chat_message',
+            activeMode === 'fusion' || activeMode === 'reasoning' || activeMode === 'about'
+              ? 'auto'
+              : activeMode
+          );
+        }
       }
+      voiceSessionRef.current = null;
     },
-    [
-      activeMode,
-      conversation?.createdAt,
-      conversation?.id,
-      conversation?.title,
-      googleUser?.uid,
-      localMessages,
-      onSaveConversation,
-    ]
+    [activeMode, googleUser?.uid, persistVoiceTurns]
   );
 
   const voiceHistory = useMemo(
@@ -2623,6 +2665,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       <LiveVoiceModal
         open={voiceOpen}
         onClose={handleCloseVoice}
+        onSaveTurns={handleSaveVoiceTurns}
         language={profile.spokenLanguage && profile.spokenLanguage !== 'auto' ? profile.spokenLanguage : profile.language}
         customInstructions={`${profile.customInstructions || ''}${
           profile.personalityTraits && profile.personalityTraits.length > 0
@@ -2630,7 +2673,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             : ''
         }`.trim()}
         defaultVoice={profile.voiceName || 'Zephyr'}
-        defaultCaptions={profile.voiceCaptions !== false}
+        defaultCaptions={profile.voiceCaptions === true}
         enableWebSearch={profile.voiceWebSearch !== false}
         history={voiceHistory}
         prewarmedStream={voiceStream}

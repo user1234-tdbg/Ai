@@ -27,7 +27,7 @@ export function getDefaultProfile(): UserProfile {
     accentColor: 'default',
     voiceName: 'Zephyr',
     voiceWebSearch: true,
-    voiceCaptions: true,
+    voiceCaptions: false,
     autoWebSearch: true,
     showFollowUps: true,
     alwaysShowCode: false,
@@ -62,6 +62,12 @@ export function loadProfile(): UserProfile {
     if (merged.lastUsageDate !== todayKey()) {
       merged.messagesSentToday = 0;
       merged.lastUsageDate = todayKey();
+    }
+    const migrationKey = 'tdbg_voice_captions_default_off_v1';
+    if (!localStorage.getItem(migrationKey)) {
+      merged.voiceCaptions = false;
+      localStorage.setItem(migrationKey, '1');
+      localStorage.setItem(KEYS.profile, JSON.stringify(merged));
     }
     return merged;
   } catch {
