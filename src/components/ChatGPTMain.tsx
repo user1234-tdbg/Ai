@@ -1243,7 +1243,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         const payloadBody = JSON.stringify({
           modelId: apiModelId,
           thinkingLevel: thinking,
-          style: effectiveDeepAnalysis ? 'detailed' : profile.defaultStyle || 'balanced',
+          style: effectiveDeepAnalysis ? 'detailed' : profile.defaultStyle || 'detailed',
           useWebSearch: effectiveDeepAnalysis || effectiveWebSearch || effectiveMode === 'research',
           autoWebSearch: profile.autoWebSearch !== false,
           autoFallback: profile.autoFallback,
@@ -1553,7 +1553,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               body: JSON.stringify({
                 modelId: item.apiModelId,
                 thinkingLevel: item.thinking,
-                style: item.deepAnalysis ? 'detailed' : profile.defaultStyle || 'balanced',
+                style: item.deepAnalysis ? 'detailed' : profile.defaultStyle || 'detailed',
                 useWebSearch: item.deepAnalysis || item.webSearch,
                 autoWebSearch: profile.autoWebSearch !== false,
                 autoFallback: profile.autoFallback,

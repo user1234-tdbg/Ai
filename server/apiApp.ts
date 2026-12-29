@@ -438,8 +438,8 @@ app.post('/api/files/extract', async (req, res) => {
 app.post('/api/chat', async (req, res) => {
   const {
     modelId = 'auto',
-    thinkingLevel = 'minimal',
-    style = 'balanced',
+    thinkingLevel = 'medium',
+    style = 'detailed',
     useWebSearch = false,
     autoWebSearch = true,
     autoFallback = true,
@@ -458,9 +458,9 @@ app.post('/api/chat', async (req, res) => {
   }
 
   const allowedLevels: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
-  const safeLevel: ThinkingLevel = allowedLevels.includes(thinkingLevel) ? thinkingLevel : 'minimal';
+  const safeLevel: ThinkingLevel = allowedLevels.includes(thinkingLevel) ? thinkingLevel : 'medium';
   const allowedStyles: ResponseStyle[] = ['concise', 'balanced', 'detailed'];
-  const safeStyle: ResponseStyle = allowedStyles.includes(style) ? style : 'balanced';
+  const safeStyle: ResponseStyle = allowedStyles.includes(style) ? style : 'detailed';
 
   const lastUserPrompt = messages[messages.length - 1]?.content || '';
   const requestedMode = String(modelId) as ModelEngineId;

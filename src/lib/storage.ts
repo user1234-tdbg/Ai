@@ -41,8 +41,8 @@ export function getDefaultProfile(): UserProfile {
     memoryFacts: [],
     autoFallback: true,
     defaultModel: 'auto',
-    defaultThinkingLevel: 'minimal',
-    defaultStyle: 'balanced',
+    defaultThinkingLevel: 'medium',
+    defaultStyle: 'detailed',
     messagesSentToday: 0,
     lastUsageDate: todayKey(),
     signedIn: false,
@@ -63,10 +63,21 @@ export function loadProfile(): UserProfile {
       merged.messagesSentToday = 0;
       merged.lastUsageDate = todayKey();
     }
-    const migrationKey = 'tdbg_voice_captions_default_off_v1';
-    if (!localStorage.getItem(migrationKey)) {
+    let migrated = false;
+    const captionsMigrationKey = 'tdbg_voice_captions_default_off_v1';
+    if (!localStorage.getItem(captionsMigrationKey)) {
       merged.voiceCaptions = false;
-      localStorage.setItem(migrationKey, '1');
+      localStorage.setItem(captionsMigrationKey, '1');
+      migrated = true;
+    }
+    const deepAnswersMigrationKey = 'tdbg_deep_answers_default_v1';
+    if (!localStorage.getItem(deepAnswersMigrationKey)) {
+      merged.defaultStyle = 'detailed';
+      merged.defaultThinkingLevel = 'medium';
+      localStorage.setItem(deepAnswersMigrationKey, '1');
+      migrated = true;
+    }
+    if (migrated) {
       localStorage.setItem(KEYS.profile, JSON.stringify(merged));
     }
     return merged;

@@ -304,8 +304,18 @@ export function buildSystemInstruction(opts: {
     opts.style === 'concise'
       ? 'Be concise, direct, and structured with clear bullet points.'
       : opts.style === 'detailed'
-      ? 'Provide thorough, deeply structured, comprehensive explanations with concrete examples.'
-      : 'Keep a balanced, crisp, well-structured tone combining clarity and depth.';
+      ? [
+          'DEPTH & THOROUGHNESS MANDATE (DEFAULT): Deliver genuinely deep, comprehensive, expert-grade answers rather than brief summaries or surface-level replies.',
+          '- Start with a clear, direct synthesis answering the core question right away.',
+          '- Break down the topic into logical, well-titled sections (`###` / `####`) that cover every important angle, mechanism, cause, consequence, and practical implication.',
+          '- Explain both the *why* and the *how* step by step with rigorous, concrete reasoning — never leave key steps implied or vague.',
+          '- Illustrate abstract ideas with concrete real-world examples, scenarios, figures, analogies, or worked cases adapted to the user’s context.',
+          '- Include comparison tables when evaluating options, tools, methods, or pros and cons.',
+          '- Address important nuances, limits, common pitfalls, edge cases, misconceptions, and viable alternatives.',
+          '- Finish with a crisp, actionable takeaway or summary checklist so the user knows exactly what to retain or do next.',
+          '- Stay genuinely substantive with zero empty filler, repetition, or robotic phrasing; for ultra-simple factual lookups (e.g. a single date or greeting), stay natural and proportionally complete without padding.',
+        ].join('\n')
+      : 'Keep a balanced, crisp, well-structured tone combining clarity, solid analytical depth, and concrete examples.';
 
   const modeDirectives: Record<ModelEngineId, string> = {
     auto: 'You are TDBG AI, a versatile, multifunctional universal AI assistant that excels at textual reasoning, clear pedagogical explanation, structured editorial writing (articles, emails, reports, scripts, study guides), illustration briefs, coding, and live research. Adapt your format seamlessly to each request: use crisp headings, concise bullets, concrete examples, tables when helpful, and polished prose.',
@@ -657,7 +667,7 @@ export async function streamGeminiResponse(opts: {
     sysInstruction: string,
     useNativeSearchTool: boolean
   ): Promise<string> => {
-    const primaryLevel: ThinkingLevel = opts.thinkingLevel || 'minimal';
+    const primaryLevel: ThinkingLevel = opts.thinkingLevel || 'medium';
     const attempts: Array<{ model: string; level: ThinkingLevel; nativeSearch: boolean; timeoutMs?: number }> =
       useNativeSearchTool
         ? [{ model: GEMINI_FAST_MODEL, level: 'minimal', nativeSearch: true, timeoutMs: 4500 }]
