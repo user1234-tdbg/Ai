@@ -80,15 +80,9 @@ export function handleFirestoreError(
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
     },
     operationType,
     path,
@@ -386,10 +380,9 @@ export async function ensureUserProfile(
 
   const displayName = (account.displayName || 'Utilisateur').trim().slice(0, 120) || 'Utilisateur';
   const email = (account.email || '').trim().slice(0, 254);
-  const photoURL =
-    typeof account.photoURL === 'string' && account.photoURL.trim().length > 0
-      ? account.photoURL.trim().slice(0, 1000)
-      : undefined;
+  const rawPhotoURL =
+    typeof account.photoURL === 'string' ? account.photoURL.trim().slice(0, 1000) : '';
+  const photoURL = /^https:\/\//i.test(rawPhotoURL) ? rawPhotoURL : undefined;
   const { locale, timezone, deviceType } = getClientContext();
 
   try {

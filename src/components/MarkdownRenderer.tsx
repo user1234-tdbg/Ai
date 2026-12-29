@@ -118,6 +118,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
           <iframe
             title="Aperçu du code"
             sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
             srcDoc={buildPreviewSrcDoc(langKey, children)}
             className="h-[340px] w-full border-0 bg-white"
           />
@@ -577,6 +578,23 @@ const MARKDOWN_COMPONENTS: Components = {
       >
         {children}
       </a>
+    );
+  },
+  img({ src, alt }) {
+    const safeSrc =
+      typeof src === 'string' &&
+      (/^https?:\/\//i.test(src) || /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(src))
+        ? src
+        : undefined;
+    if (!safeSrc) return null;
+    return (
+      <img
+        src={safeSrc}
+        alt={typeof alt === 'string' ? alt : ''}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="my-3 max-h-[480px] max-w-full rounded-xl border border-black/10 object-contain dark:border-white/10"
+      />
     );
   },
   code({ className, children, ...props }) {

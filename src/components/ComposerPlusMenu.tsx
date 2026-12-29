@@ -79,8 +79,8 @@ export function ComposerPlusMenu({
                 <button
                   type="button"
                   onClick={() => {
-                    close();
                     onTriggerCamera();
+                    close();
                   }}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-white/10"
                 >
@@ -91,8 +91,8 @@ export function ComposerPlusMenu({
                 <button
                   type="button"
                   onClick={() => {
-                    close();
                     onTriggerPhotos();
+                    close();
                   }}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-white/10"
                 >
@@ -103,8 +103,8 @@ export function ComposerPlusMenu({
                 <button
                   type="button"
                   onClick={() => {
-                    close();
                     onTriggerFiles();
+                    close();
                   }}
                   className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-white/10"
                 >

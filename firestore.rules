@@ -36,6 +36,34 @@ service cloud.firestore {
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidShareId(id) {
+      return id is string
+        && id.size() >= 18
+        && id.size() <= 64
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string
+        && url.size() <= 1000
+        && url.matches('^https://.*$');
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string
+        && url.size() <= 1000
+        && url.matches('^https?://.*$');
+    }
+
+    function isValidEmailForAuth(email) {
+      return email is string
+        && email.size() <= 254
+        && (
+          (isAnonymousUser() && email == '')
+          || (isVerifiedUser() && (email == '' || (request.auth.token.email is string && email == request.auth.token.email)))
+        );
+    }
+
     function isOwner(userId) {
       return isSignedIn()
         && request.auth.uid == userId
@@ -54,9 +82,9 @@ service cloud.firestore {
         ])
         && data.uid is string && data.uid == userId && data.uid == request.auth.uid && isValidId(data.uid)
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
-        && data.email is string && data.email.size() <= 254
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
-        && (!('isAnonymous' in data) || data.isAnonymous is bool)
+        && isValidEmailForAuth(data.email)
+        && (!('photoURL' in data) || isValidHttpsUrl(data.photoURL))
+        && (!('isAnonymous' in data) || (data.isAnonymous is bool && data.isAnonymous == isAnonymousUser()))
         && (!('locale' in data) || (data.locale is string && data.locale.size() <= 32))
         && (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 80))
         && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']))
@@ -64,7 +92,19 @@ service cloud.firestore {
         && (!('theme' in data) || (data.theme is string && data.theme in ['dark', 'light']))
         && (!('customInstructions' in data) || (data.customInstructions is string && data.customInstructions.size() <= 2000))
         && (!('memoryEnabled' in data) || data.memoryEnabled is bool)
-        && (!('memoryFacts' in data) || (data.memoryFacts is list && data.memoryFacts.size() <= 30 && (data.memoryFacts.size() == 0 || data.memoryFacts[0] is map)))
+        && (!('memoryFacts' in data) || (
+          data.memoryFacts is list
+          && data.memoryFacts.size() <= 30
+          && (
+            data.memoryFacts.size() == 0
+            || (
+              data.memoryFacts[0] is map
+              && data.memoryFacts[0].keys().hasOnly(['id', 'content', 'createdAt'])
+              && data.memoryFacts[0].content is string
+              && data.memoryFacts[0].content.size() <= 400
+            )
+          )
+        ))
         && (!('lastMode' in data) || (data.lastMode is string && data.lastMode.size() <= 40))
         && (!('totalMessages' in data) || (data.totalMessages is int && data.totalMessages >= 0 && data.totalMessages <= 1000000))
         && (!('totalImages' in data) || (data.totalImages is int && data.totalImages >= 0 && data.totalImages <= 1000000))
@@ -108,12 +148,20 @@ service cloud.firestore {
     function isValidSharedChat(data, shareId) {
       return data.keys().hasAll(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messages', 'createdAt'])
         && data.keys().hasOnly(['id', 'ownerId', 'title', 'mode', 'isFusion', 'messages', 'createdAt'])
-        && data.id is string && data.id == shareId && isValidId(data.id)
+        && data.id is string && data.id == shareId && isValidShareId(data.id)
         && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.mode is string && data.mode in ['auto', 'gemini', 'openai', 'anthropic', 'gauth', 'developer', 'creative', 'research', 'document']
         && data.isFusion is bool
-        && data.messages is list && data.messages.size() >= 1 && data.messages.size() <= 80 && data.messages[0] is map
+        && data.messages is list
+        && data.messages.size() >= 1
+        && data.messages.size() <= 80
+        && data.messages[0] is map
+        && data.messages[0].keys().hasOnly(['id', 'role', 'content', 'createdAt', 'resolvedModelName', 'imageDataUrl'])
+        && data.messages[0].role is string
+        && data.messages[0].role in ['user', 'assistant']
+        && data.messages[0].content is string
+        && data.messages[0].content.size() <= 12000
         && data.createdAt is timestamp;
     }
 
@@ -162,9 +210,45 @@ service cloud.firestore {
         && (!('thinkingLevel' in data) || (data.thinkingLevel is string && data.thinkingLevel in ['minimal', 'low', 'medium', 'high']))
         && (!('fallbackNotice' in data) || (data.fallbackNotice is string && data.fallbackNotice.size() <= 300))
         && (!('isError' in data) || data.isError is bool)
-        && (!('sources' in data) || (data.sources is list && data.sources.size() <= 15 && (data.sources.size() == 0 || data.sources[0] is map)))
-        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 12 && (data.attachments.size() == 0 || data.attachments[0] is map)))
-        && (!('fusionColumns' in data) || (data.fusionColumns is list && data.fusionColumns.size() <= 6 && (data.fusionColumns.size() == 0 || data.fusionColumns[0] is map)))
+        && (!('sources' in data) || (
+          data.sources is list
+          && data.sources.size() <= 15
+          && (
+            data.sources.size() == 0
+            || (
+              data.sources[0] is map
+              && data.sources[0].keys().hasOnly(['url', 'title'])
+              && isValidHttpUrl(data.sources[0].url)
+              && (!('title' in data.sources[0]) || (data.sources[0].title is string && data.sources[0].title.size() <= 200))
+            )
+          )
+        ))
+        && (!('attachments' in data) || (
+          data.attachments is list
+          && data.attachments.size() <= 12
+          && (
+            data.attachments.size() == 0
+            || (
+              data.attachments[0] is map
+              && data.attachments[0].keys().hasOnly(['id', 'name', 'mimeType', 'size', 'kind', 'summary', 'extractedText'])
+              && data.attachments[0].name is string
+              && data.attachments[0].name.size() <= 240
+            )
+          )
+        ))
+        && (!('fusionColumns' in data) || (
+          data.fusionColumns is list
+          && data.fusionColumns.size() <= 6
+          && (
+            data.fusionColumns.size() == 0
+            || (
+              data.fusionColumns[0] is map
+              && data.fusionColumns[0].keys().hasOnly(['id', 'engineName', 'providerLabel', 'angle', 'content', 'status', 'error', 'durationMs'])
+              && data.fusionColumns[0].content is string
+              && data.fusionColumns[0].content.size() <= 4000
+            )
+          )
+        ))
         && (!('feedback' in data) || (data.feedback is string && data.feedback in ['up', 'down', 'none']))
         && (!('imageDataUrl' in data) || (data.imageDataUrl is string && data.imageDataUrl.size() <= 750000 && data.imageDataUrl.matches('^data:image/(svg\\+xml|png|jpeg|jpg|webp);base64,.*$')))
         && (!('deviceType' in data) || (data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']))
@@ -191,6 +275,9 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
+        && (!('totalMessages' in incoming()) || !('totalMessages' in existing()) || incoming().totalMessages >= existing().totalMessages)
+        && (!('totalImages' in incoming()) || !('totalImages' in existing()) || incoming().totalImages >= existing().totalImages)
+        && (!('totalConversations' in incoming()) || !('totalConversations' in existing()) || incoming().totalConversations >= existing().totalConversations)
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'displayName', 'email', 'photoURL', 'isAnonymous',
           'locale', 'timezone', 'deviceType',
@@ -209,9 +296,10 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(eventId)
           && isValidAnalyticsEvent(incoming(), userId, eventId)
-          && incoming().createdAt == request.time;
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
         allow update: if false;
-        allow delete: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow delete: if isValidId(userId) && isValidId(eventId) && isOwner(userId) && existing().ownerId == request.auth.uid;
       }
 
       // --- Subcollection: /users/{userId}/files/{fileId} ---
@@ -315,20 +403,20 @@ service cloud.firestore {
       }
     }
 
-    // --- Collection: /sharedChats/{shareId} (Public read-by-exact-ID only; unenumerable) ---
+    // --- Collection: /sharedChats/{shareId} (Public read-by-exact-unguessable-ID only; unenumerable) ---
     match /sharedChats/{shareId} {
-      allow get: if isValidId(shareId);
+      allow get: if isValidShareId(shareId);
       allow list: if false;
 
       allow create: if isVerifiedUser()
-        && isValidId(shareId)
+        && isValidShareId(shareId)
         && isValidSharedChat(incoming(), shareId)
         && incoming().createdAt == request.time;
 
       allow update: if false;
 
       allow delete: if isVerifiedUser()
-        && isValidId(shareId)
+        && isValidShareId(shareId)
         && existing().ownerId == request.auth.uid;
     }
   }

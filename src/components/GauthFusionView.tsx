@@ -313,43 +313,33 @@ export const GauthFusionView = memo(function GauthFusionView({
         return;
       }
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
-      const next: Attachment[] = [];
       const failures: string[] = [];
-      const CONCURRENCY = 4;
+      const CONCURRENCY = 6;
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
-        const results = await Promise.allSettled(
+        await Promise.all(
           chunk.map(async (file) => {
-            const att = await processUploadedFile(file);
-            return { att, file };
+            try {
+              const att = await processUploadedFile(file);
+              setAttachments((prev) => [...prev, att].slice(0, 12));
+              onRecordFile({
+                id: att.id,
+                name: att.name,
+                mimeType: att.mimeType,
+                size: att.size,
+                kind: att.kind,
+                summary: att.summary,
+                extractedPreview: att.extractedText?.slice(0, 1000),
+                conversationId: convId || conversation?.id,
+                uploadedAt: Date.now(),
+              });
+            } catch (err) {
+              failures.push(
+                err instanceof Error ? err.message : `Impossible de charger "${file.name}".`
+              );
+            }
           })
         );
-        results.forEach((res, idx) => {
-          const file = chunk[idx];
-          if (res.status === 'fulfilled') {
-            const { att } = res.value;
-            next.push(att);
-            onRecordFile({
-              id: att.id,
-              name: att.name,
-              mimeType: att.mimeType,
-              size: att.size,
-              kind: att.kind,
-              summary: att.summary,
-              extractedPreview: att.extractedText?.slice(0, 1000),
-              conversationId: convId || conversation?.id,
-              uploadedAt: Date.now(),
-            });
-          } else {
-            const err = res.reason;
-            failures.push(
-              err instanceof Error ? err.message : `Impossible de charger "${file.name}".`
-            );
-          }
-        });
-      }
-      if (next.length > 0) {
-        setAttachments((prev) => [...prev, ...next].slice(0, 12));
       }
       if (selected.length > toProcess.length) {
         failures.push(
@@ -850,7 +840,6 @@ export const GauthFusionView = memo(function GauthFusionView({
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".pdf,.docx,.xlsx,.csv,.pptx,.txt,.md,.json,.js,.ts,.py,.html,.css,image/*"
               onChange={(e) => handleImageFiles(e.target.files)}
               className="hidden"
             />
@@ -858,7 +847,6 @@ export const GauthFusionView = memo(function GauthFusionView({
               ref={pdfInputRef}
               type="file"
               multiple
-              accept=".pdf,application/pdf"
               onChange={(e) => handleImageFiles(e.target.files)}
               className="hidden"
             />
@@ -944,7 +932,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                         </span>
                         <button
                           type="button"
-                          onClick={() => photoInputRef.current?.click()}
+                          onClick={() => fileInputRef.current?.click()}
                           className="rounded-full border border-black/10 bg-white px-3 py-1 text-xs font-medium text-[#0D0D0D] hover:bg-black/5 dark:border-white/15 dark:bg-[#303030] dark:text-white"
                         >
                           + Ajouter

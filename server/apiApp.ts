@@ -42,7 +42,7 @@ import type {
 const app = express();
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Security response headers (keep iframe preview & auth popups compatible; SAMEORIGIN is enforced in vercel.json)
 app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -55,11 +55,15 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
 
 app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  res.setHeader('Cache-Control', 'no-store');
   next();
 });
 
-// Origin validation for state-changing / quota-consuming POST /api/* calls
-function isAllowedOrigin(originHeader: string, req: Request): boolean {
+// Origin validation for state-changing / quota-consuming POST /api/* and WebSocket /api/live calls
+export function isAllowedOrigin(
+  originHeader: string,
+  req: { headers: Record<string, string | string[] | undefined> }
+): boolean {
   let originUrl: URL;
   try {
     originUrl = new URL(originHeader);
@@ -84,6 +88,10 @@ function isAllowedOrigin(originHeader: string, req: Request): boolean {
 
 function apiOriginGuard(req: Request, res: Response, next: NextFunction) {
   if (req.method !== 'POST') return next();
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (fetchSite === 'cross-site') {
+    return res.status(403).json({ error: 'Requête non autorisée.' });
+  }
   const origin = req.headers.origin;
   if (!origin || typeof origin !== 'string') return next();
   if (!isAllowedOrigin(origin, req)) {
@@ -92,8 +100,9 @@ function apiOriginGuard(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-// Per-IP + per-route-tier sliding window rate limiter for API routes
+// Per-IP + per-route-tier sliding window rate limiter for API routes (memory-bounded)
 const rateBucket = new Map<string, number[]>();
+const MAX_RATE_BUCKET_KEYS = 10_000;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_GENERAL = 80;
 const RATE_MAX_HEAVY = 18;
@@ -130,6 +139,10 @@ function apiRateLimit(req: Request, res: Response, next: NextFunction) {
     return res.status(429).json({
       error: 'Limite temporaire de requêtes atteinte. Patientez quelques secondes avant de réessayer.',
     });
+  }
+  if (rateBucket.size >= MAX_RATE_BUCKET_KEYS && !rateBucket.has(bucketKey)) {
+    const oldestKey = rateBucket.keys().next().value;
+    if (oldestKey !== undefined) rateBucket.delete(oldestKey);
   }
   timestamps.push(now);
   rateBucket.set(bucketKey, timestamps);
@@ -1101,10 +1114,11 @@ function repairSvgMarkup(rawSvg: string, w: number, h: number): string {
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script[\s\S]*?<\/script>/gi, '')
     .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    .replace(/<(?:iframe|object|embed|animate|set)\b[\s\S]*?(?:<\/(?:iframe|object|embed|animate|set)>|\/>|>)/gi, '')
+    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/@import[^;]*;?/gi, '')
-    .replace(/url\(\s*['"]?(?:https?:|javascript:|data:image\/svg)[^)]*\)/gi, 'none')
-    .replace(/(?:xlink:)?href\s*=\s*["'](?:javascript:|https?:|data:(?!image\/png|image\/jpeg))[^"']*["']/gi, '');
+    .replace(/url\(\s*['"]?(?:https?:|\/\/|javascript:|data:image\/svg)[^)]*\)/gi, 'none')
+    .replace(/(?:xlink:)?href\s*=\s*(?:"(?:javascript:|https?:|\/\/|data:(?!image\/png|image\/jpeg|image\/webp))[^"]*"|'(?:javascript:|https?:|\/\/|data:(?!image\/png|image\/jpeg|image\/webp))[^']*'|[^\s>]+)/gi, '');
 
   // Convert common HTML entities not allowed in strict XML SVG
   const htmlEntities: Record<string, string> = {
@@ -1203,6 +1217,38 @@ function detectImageMimeFromBase64(b64: string): 'image/png' | 'image/jpeg' | 'i
   if (b64.startsWith('/9j/')) return 'image/jpeg';
   if (b64.startsWith('UklGR')) return 'image/webp';
   return 'image/png';
+}
+
+function isSafeRemoteImageUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    /^169\.254\./.test(host)
+  ) {
+    return false;
+  }
+  return (
+    host === 'openai.com' ||
+    host.endsWith('.openai.com') ||
+    host.endsWith('.blob.core.windows.net') ||
+    host.endsWith('.oaiusercontent.com')
+  );
 }
 
 async function generateHyperRealisticImage(
@@ -1328,19 +1374,27 @@ async function generateHyperRealisticImage(
           mimeType,
         };
       }
-      if (first?.url && /^https:\/\//i.test(first.url)) {
-        const imgResp = await fetch(first.url, { signal: controller.signal });
+      if (first?.url && isSafeRemoteImageUrl(first.url)) {
+        const imgResp = await fetch(first.url, {
+          signal: controller.signal,
+          redirect: 'error',
+        });
         if (imgResp.ok) {
-          const buf = Buffer.from(await imgResp.arrayBuffer());
-          const b64 = buf.toString('base64');
-          const contentType = imgResp.headers.get('content-type') || '';
-          const safeMime = /^image\/(png|jpeg|webp)$/i.test(contentType)
-            ? contentType.toLowerCase()
-            : detectImageMimeFromBase64(b64);
-          return {
-            imageDataUrl: `data:${safeMime};base64,${b64}`,
-            mimeType: safeMime,
-          };
+          const contentLen = Number(imgResp.headers.get('content-length') || 0);
+          if (contentLen <= 12 * 1024 * 1024) {
+            const buf = Buffer.from(await imgResp.arrayBuffer());
+            if (buf.length <= 12 * 1024 * 1024) {
+              const b64 = buf.toString('base64');
+              const contentType = imgResp.headers.get('content-type') || '';
+              const safeMime = /^image\/(png|jpeg|webp)$/i.test(contentType)
+                ? contentType.toLowerCase()
+                : detectImageMimeFromBase64(b64);
+              return {
+                imageDataUrl: `data:${safeMime};base64,${b64}`,
+                mimeType: safeMime,
+              };
+            }
+          }
         }
       }
     } catch (err) {

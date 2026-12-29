@@ -6,7 +6,7 @@ import http from 'http';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Modality, ThinkingLevel as GeminiThinkingLevel, type LiveServerMessage } from '@google/genai';
-import app, { formatUpstreamError } from './server/apiApp.ts';
+import app, { formatUpstreamError, isAllowedOrigin } from './server/apiApp.ts';
 import {
   ALLOWED_LIVE_VOICES,
   LIVE_MODEL,
@@ -53,6 +53,8 @@ async function startServer() {
   const wss = new WebSocketServer({ server, path: '/api/live', maxPayload: 2 * 1024 * 1024 });
 
   const activeLiveByIp = new Map<string, number>();
+  const MAX_GLOBAL_LIVE_SESSIONS = 120;
+  let globalActiveLive = 0;
 
   function safeSendWs(ws: WebSocket, payload: unknown) {
     if (ws.readyState === ws.OPEN) {
@@ -61,9 +63,16 @@ async function startServer() {
   }
 
   wss.on('connection', (clientWs, req) => {
-    const ip = String(req.socket.remoteAddress || 'local');
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin && !isAllowedOrigin(origin, req)) {
+      clientWs.close(1008, 'Forbidden origin');
+      return;
+    }
+
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const ip = forwarded || String(req.socket.remoteAddress || 'local');
     const currentCount = activeLiveByIp.get(ip) || 0;
-    if (currentCount >= 6) {
+    if (currentCount >= 6 || globalActiveLive >= MAX_GLOBAL_LIVE_SESSIONS) {
       safeSendWs(clientWs, {
         type: 'error',
         message: 'Trop de sessions vocales actives simultanément. Fermez une session et réessayez.',
@@ -72,6 +81,7 @@ async function startServer() {
       return;
     }
     activeLiveByIp.set(ip, currentCount + 1);
+    globalActiveLive++;
 
     let session: any = null;
     let connecting = false;
@@ -80,6 +90,7 @@ async function startServer() {
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      globalActiveLive = Math.max(0, globalActiveLive - 1);
       const next = (activeLiveByIp.get(ip) || 1) - 1;
       if (next <= 0) activeLiveByIp.delete(ip);
       else activeLiveByIp.set(ip, next);

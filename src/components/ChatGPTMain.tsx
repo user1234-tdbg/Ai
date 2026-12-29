@@ -856,43 +856,33 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         return;
       }
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
-      const next: Attachment[] = [];
       const failures: string[] = [];
-      const CONCURRENCY = 4;
+      const CONCURRENCY = 6;
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
-        const results = await Promise.allSettled(
+        await Promise.all(
           chunk.map(async (file) => {
-            const att = await processUploadedFile(file);
-            return { att, file };
+            try {
+              const att = await processUploadedFile(file);
+              setAttachments((prev) => [...prev, att].slice(0, 12));
+              onRecordFile({
+                id: att.id,
+                name: att.name,
+                mimeType: att.mimeType,
+                size: att.size,
+                kind: att.kind,
+                summary: att.summary,
+                extractedPreview: att.extractedText?.slice(0, 1000),
+                conversationId: conversationRef.current?.id,
+                uploadedAt: Date.now(),
+              });
+            } catch (err) {
+              failures.push(
+                err instanceof Error ? err.message : `Erreur lors de la lecture de "${file.name}".`
+              );
+            }
           })
         );
-        results.forEach((res, idx) => {
-          const file = chunk[idx];
-          if (res.status === 'fulfilled') {
-            const { att } = res.value;
-            next.push(att);
-            onRecordFile({
-              id: att.id,
-              name: att.name,
-              mimeType: att.mimeType,
-              size: att.size,
-              kind: att.kind,
-              summary: att.summary,
-              extractedPreview: att.extractedText?.slice(0, 1000),
-              conversationId: conversationRef.current?.id,
-              uploadedAt: Date.now(),
-            });
-          } else {
-            const err = res.reason;
-            failures.push(
-              err instanceof Error ? err.message : `Erreur lors de la lecture de "${file.name}".`
-            );
-          }
-        });
-      }
-      if (next.length > 0) {
-        setAttachments((prev) => [...prev, ...next].slice(0, 12));
       }
       if (selected.length > toProcess.length) {
         failures.push(
@@ -2160,7 +2150,6 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               ref={fileRef}
               type="file"
               multiple
-              accept=".pdf,.docx,.xlsx,.csv,.pptx,.txt,.md,.json,.js,.ts,.py,.html,.css,image/*"
               onChange={(e) => handleFiles(e.target.files)}
               className="hidden"
             />

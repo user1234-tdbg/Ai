@@ -21,7 +21,15 @@ function decodeXmlEntities(str: string): string {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    });
 }
 
 function stripXmlTags(xml: string): string {
@@ -150,6 +158,19 @@ export async function extractFileContent(opts: {
   dataBase64: string;
 }): Promise<ExtractionResult> {
   const lowerName = opts.name.toLowerCase();
+
+  // Reject legacy binary Office & heavy unsupported binary formats before decoding Base64
+  if (/\.(doc|xls|ppt)$/i.test(lowerName) && !/\.(docx|xlsx|pptx)$/i.test(lowerName)) {
+    throw new UserFacingFileError(
+      `L'ancien format "${opts.name}" n'est pas lisible directement. Enregistrez-le en .docx, .xlsx, .pptx ou PDF.`
+    );
+  }
+  if (/\.(zip|rar|7z|tar|gz|mp3|mp4|wav|m4a|ogg|avi|mov|mkv|webm|exe|apk|dmg|iso)$/i.test(lowerName)) {
+    throw new UserFacingFileError(
+      `Le format de "${opts.name}" n'est pas pris en charge directement. Envoyez un PDF, une image, un document Office ou un fichier texte.`
+    );
+  }
+
   const buffer = Buffer.from(opts.dataBase64, 'base64');
 
   // Images -> native multimodal block
@@ -166,20 +187,6 @@ export async function extractFileContent(opts: {
       kind: 'pdf',
       summary: `Document PDF · ${Math.max(1, Math.round(buffer.length / 1024))} Ko`,
     };
-  }
-
-  // Reject legacy binary Office formats cleanly with actionable guidance
-  if (/\.(doc|xls|ppt)$/i.test(lowerName) && !/\.(docx|xlsx|pptx)$/i.test(lowerName)) {
-    throw new UserFacingFileError(
-      `L'ancien format "${opts.name}" n'est pas lisible directement. Enregistrez-le en .docx, .xlsx, .pptx ou PDF.`
-    );
-  }
-
-  // Reject unsupported heavy binary archives/media cleanly
-  if (/\.(zip|rar|7z|mp3|mp4|wav|avi|mov|exe|apk|dmg|iso)$/i.test(lowerName)) {
-    throw new UserFacingFileError(
-      `Le format de "${opts.name}" n'est pas pris en charge directement. Envoyez un PDF, une image, un document Office ou un fichier texte.`
-    );
   }
 
   // Word (.docx)
