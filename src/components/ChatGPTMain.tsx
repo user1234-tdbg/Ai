@@ -12,6 +12,7 @@ import {
   FileText,
   Globe,
   ImagePlus,
+  Lock,
   Menu,
   Mic,
   MicOff,
@@ -657,6 +658,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [deepAnalysis, setDeepAnalysis] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
   const [imageQuality, setImageQuality] = useState<'normal' | 'hyper_realistic'>('normal');
+  const [hyperRealisticLocked, setHyperRealisticLocked] = useState(true);
   const [hyperRealisticAvailable, setHyperRealisticAvailable] = useState<boolean | null>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -736,7 +738,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!active || !d) return;
-        setHyperRealisticAvailable(Boolean(d.hyperRealisticAvailable));
+        const locked = d.hyperRealisticLocked !== false;
+        setHyperRealisticLocked(locked);
+        setHyperRealisticAvailable(Boolean(d.hyperRealisticAvailable && !locked));
       })
       .catch(() => {
         // Silent fail — button remains clickable with neutral fallback error if unavailable
@@ -2153,20 +2157,33 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setImageQuality('hyper_realistic')}
+                    onClick={() => {
+                      if (hyperRealisticLocked) {
+                        setImageQuality('normal');
+                        setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
+                        return;
+                      }
+                      setErrorMsg(null);
+                      setImageQuality('hyper_realistic');
+                    }}
                     title={
-                      hyperRealisticAvailable === false
+                      hyperRealisticLocked
+                        ? 'Cette fonctionnalité n’est pas prise en charge dans votre forfait.'
+                        : hyperRealisticAvailable === false
                         ? 'Rendu photoréaliste HD (à activer sur le serveur Vercel)'
                         : 'Rendu photoréaliste haute définition'
                     }
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      imageQuality === 'hyper_realistic'
+                      hyperRealisticLocked
+                        ? 'cursor-not-allowed text-[#8E8E8E] opacity-75 hover:opacity-100'
+                        : imageQuality === 'hyper_realistic'
                         ? 'bg-[#10A37F] text-white'
                         : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                     }`}
                   >
+                    {hyperRealisticLocked && <Lock className="h-3 w-3 shrink-0" />}
                     <span>Hyper réaliste</span>
-                    {hyperRealisticAvailable === false && (
+                    {!hyperRealisticLocked && hyperRealisticAvailable === false && (
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                     )}
                   </button>
@@ -2213,10 +2230,30 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void sendMessage(undefined, undefined, undefined, true, undefined, 'hyper_realistic')}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#10A37F] px-3 text-[12px] font-medium text-white transition-opacity hover:opacity-90 whitespace-nowrap"
+                  onClick={() => {
+                    if (hyperRealisticLocked) {
+                      setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
+                      return;
+                    }
+                    setErrorMsg(null);
+                    void sendMessage(undefined, undefined, undefined, true, undefined, 'hyper_realistic');
+                  }}
+                  title={
+                    hyperRealisticLocked
+                      ? 'Cette fonctionnalité n’est pas prise en charge dans votre forfait.'
+                      : 'Rendu photoréaliste haute définition'
+                  }
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-opacity whitespace-nowrap ${
+                    hyperRealisticLocked
+                      ? 'cursor-not-allowed border border-black/15 bg-black/5 text-[#7A7A7A] dark:border-white/15 dark:bg-white/8 dark:text-[#9A9A9A]'
+                      : 'bg-[#10A37F] text-white hover:opacity-90'
+                  }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  {hyperRealisticLocked ? (
+                    <Lock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
                   <span>Générer · Hyper réaliste</span>
                 </button>
               </div>

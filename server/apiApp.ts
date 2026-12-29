@@ -1185,11 +1185,17 @@ function extractValidSvg(rawText: string, w: number, h: number): string | null {
   return repaired;
 }
 
+// Set to false to re-enable Hyper réaliste mode once the plan/billing is active
+const HYPER_REALISTIC_LOCKED = true;
+const HYPER_REALISTIC_LOCKED_MESSAGE =
+  'Cette fonctionnalité n’est pas prise en charge dans votre forfait.';
+
 // TDBG OMNI: Honest capability check (zero vendor names leaked)
 app.get('/api/omni/status', (_req, res) => {
   res.json({
     normalAvailable: isGeminiConfigured(),
-    hyperRealisticAvailable: isOpenAIConfigured(),
+    hyperRealisticAvailable: !HYPER_REALISTIC_LOCKED && isOpenAIConfigured(),
+    hyperRealisticLocked: HYPER_REALISTIC_LOCKED,
   });
 });
 
@@ -1405,6 +1411,11 @@ app.post('/api/omni/image', async (req, res) => {
 
     // Branch 1: Hyper réaliste HD photorealistic engine (server-side OPENAI_API_KEY, zero vendor names exposed)
     if (requestedQuality === 'hyper_realistic') {
+      if (HYPER_REALISTIC_LOCKED) {
+        return res.status(403).json({
+          error: HYPER_REALISTIC_LOCKED_MESSAGE,
+        });
+      }
       if (!isOpenAIConfigured()) {
         return res.status(503).json({
           error:
