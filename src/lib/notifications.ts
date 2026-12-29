@@ -39,13 +39,43 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   }
 }
 
+export function playSubtleNotificationChime(): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12); // A5
+    gain.gain.setValueAtTime(0.001, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.06, ctx.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.3);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 400);
+  } catch {
+    // Ignore autoplay / audio context errors
+  }
+}
+
 export async function sendAppNotification(opts: {
   title: string;
   body: string;
   tag?: string;
+  sound?: boolean;
 }): Promise<boolean> {
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
     return false;
+  }
+
+  if (opts.sound) {
+    playSubtleNotificationChime();
   }
 
   const title = (opts.title || 'TDBG AI').slice(0, 80);
@@ -93,6 +123,7 @@ export function notifyIfBackground(opts: {
   title: string;
   body: string;
   tag?: string;
+  sound?: boolean;
 }): void {
   if (typeof document === 'undefined') return;
   if (!isNotificationsEnabled()) return;

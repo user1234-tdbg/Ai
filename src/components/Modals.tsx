@@ -24,6 +24,7 @@ import {
 import { BILLING_WHATSAPP_NUMBER, COMPARISON_ROWS, PLANS, type PlanDefinition } from '../lib/constants.ts';
 import type { GoogleAccountInfo } from '../lib/auth.ts';
 import { formatBytes } from '../lib/files.ts';
+import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import { downloadImageAsPng } from '../lib/imageGallery.ts';
 import {
   getNotificationPermission,
@@ -365,13 +366,15 @@ function ToggleSwitch({
       onClick={() => onChange(!checked)}
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
         checked
-          ? 'bg-[#10A37F]'
+          ? 'bg-[var(--tdbg-accent)]'
           : 'bg-black/15 dark:bg-white/20'
       }`}
     >
       <span
-        className={`inline-block h-4.5 w-4.5 transform rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-5.5' : 'translate-x-1'
+        className={`inline-block h-4.5 w-4.5 transform rounded-full shadow transition-transform ${
+          checked
+            ? 'translate-x-5.5 bg-[var(--tdbg-accent-fg)]'
+            : 'translate-x-1 bg-white'
         }`}
       />
     </button>
@@ -438,7 +441,10 @@ export function SettingsModal({
   const [notifEnabled, setNotifEnabled] = useState(() => isNotificationsEnabled());
   const [notifFeedback, setNotifFeedback] = useState<string | null>(null);
 
-  const flashSaved = (msg = 'Enregistré') => {
+  const t = UI_TEXT[resolveLang(profile.language)];
+  const ts = t.s;
+
+  const flashSaved = (msg: string = ts.saved) => {
     setSavedBanner(msg);
     window.setTimeout(() => setSavedBanner(null), 1800);
   };
@@ -446,7 +452,7 @@ export function SettingsModal({
   const handleToggleNotifications = async () => {
     setNotifFeedback(null);
     if (!isNotificationSupported()) {
-      setNotifFeedback('Non pris en charge sur ce navigateur.');
+      setNotifFeedback(ts.notifUnsupported);
       return;
     }
     if (notifPerm === 'granted') {
@@ -454,7 +460,7 @@ export function SettingsModal({
       setNotificationsEnabled(next);
       setNotifEnabled(next);
       onUpdateProfile({ notifyResponses: next });
-      setNotifFeedback(next ? 'Notifications activées.' : 'Notifications mises en pause.');
+      setNotifFeedback(next ? ts.notifActive : ts.notifPrompt);
       return;
     }
     const res = await requestNotificationPermission();
@@ -462,28 +468,26 @@ export function SettingsModal({
     setNotifEnabled(res === 'granted');
     if (res === 'granted') {
       onUpdateProfile({ notifyResponses: true });
-      setNotifFeedback('Notifications activées avec succès.');
+      setNotifFeedback(ts.notifActive);
       void sendAppNotification({
         title: 'TDBG AI',
-        body: 'Les notifications sont maintenant actives.',
+        body: ts.notifActive,
         tag: 'tdbg-welcome',
+        sound: Boolean(profile.notifySound),
       });
     } else if (res === 'denied') {
-      setNotifFeedback('Autorisation bloquée. Activez-les dans les réglages du navigateur.');
+      setNotifFeedback(ts.notifDenied);
     }
   };
 
   const handleTestNotification = async () => {
     const ok = await sendAppNotification({
       title: 'TDBG AI — Test',
-      body: 'Vos notifications fonctionnent correctement !',
+      body: ts.notifActive,
       tag: 'tdbg-test',
+      sound: Boolean(profile.notifySound),
     });
-    setNotifFeedback(
-      ok
-        ? 'Notification envoyée.'
-        : 'Autorisez d’abord les notifications dans votre navigateur.'
-    );
+    setNotifFeedback(ok ? ts.notifActive : ts.notifPrompt);
   };
 
   const exportJson = () => {
@@ -511,14 +515,14 @@ export function SettingsModal({
   const isGoogleConnected = Boolean(googleUser && !googleUser.isAnonymous);
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: 'general', label: 'Général', icon: Settings },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'personalization', label: 'Personnalisation', icon: Sparkles },
-    { id: 'voice', label: 'Voix & Audio', icon: Mic },
-    { id: 'data', label: 'Contrôle des données', icon: Database },
-    { id: 'apps', label: 'Applications', icon: Blocks },
-    { id: 'security', label: 'Sécurité', icon: Shield },
-    { id: 'account', label: 'Compte', icon: User },
+    { id: 'general', label: t.tabs.general, icon: Settings },
+    { id: 'notifications', label: t.tabs.notifications, icon: Bell },
+    { id: 'personalization', label: t.tabs.personalization, icon: Sparkles },
+    { id: 'voice', label: t.tabs.voice, icon: Mic },
+    { id: 'data', label: t.tabs.data, icon: Database },
+    { id: 'apps', label: t.tabs.apps, icon: Blocks },
+    { id: 'security', label: t.tabs.security, icon: Shield },
+    { id: 'account', label: t.tabs.account, icon: User },
   ];
 
   const selectClass =
@@ -531,9 +535,9 @@ export function SettingsModal({
     <ModalBackdrop onClose={onClose} maxWidth="max-w-3xl">
       <div className="flex items-center justify-between border-b border-black/8 px-5 py-4 dark:border-white/10">
         <div className="flex items-center gap-2.5">
-          <h2 className="text-base font-semibold">Paramètres</h2>
+          <h2 className="text-base font-semibold">{t.settings}</h2>
           {savedBanner && (
-            <span className="rounded-full bg-[#10A37F]/12 px-2 py-0.5 text-[11px] font-medium text-[#10A37F]">
+            <span className="rounded-full bg-[var(--tdbg-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--tdbg-accent-link)]">
               {savedBanner}
             </span>
           )}
@@ -575,8 +579,8 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Apparence</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Thème clair, sombre ou système</p>
+                  <p className="font-medium">{ts.appearance}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.appearanceDesc}</p>
                 </div>
                 <select
                   value={profile.themeMode || profile.theme}
@@ -589,31 +593,39 @@ export function SettingsModal({
                           : 'light'
                         : next;
                     onUpdateProfile({ themeMode: next, theme: resolvedTheme });
+                    flashSaved();
                   }}
                   className={selectClass}
                 >
-                  <option value="system">Système</option>
-                  <option value="dark">Sombre</option>
-                  <option value="light">Clair</option>
+                  <option value="system">{ts.themeSystem}</option>
+                  <option value="dark">{ts.themeDark}</option>
+                  <option value="light">{ts.themeLight}</option>
                 </select>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Couleur d’accentuation</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Préférence d’interface</p>
+                  <p className="font-medium">{ts.accent}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">
+                    {ts.active} : {t.accents[profile.accentColor || 'default']}
+                  </p>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {ACCENT_OPTIONS.map((a) => (
                     <button
                       key={a.id}
                       type="button"
-                      title={a.label}
-                      onClick={() => onUpdateProfile({ accentColor: a.id })}
+                      title={t.accents[a.id]}
+                      aria-label={`${ts.accent} : ${t.accents[a.id]}`}
+                      aria-pressed={(profile.accentColor || 'default') === a.id}
+                      onClick={() => {
+                        onUpdateProfile({ accentColor: a.id });
+                        flashSaved();
+                      }}
                       className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all ${
                         (profile.accentColor || 'default') === a.id
-                          ? 'border-[#0D0D0D] ring-2 ring-black/10 dark:border-white dark:ring-white/20'
-                          : 'border-black/10 dark:border-white/15'
+                          ? 'scale-105 border-[var(--tdbg-accent)] ring-2 ring-[var(--tdbg-accent-soft)]'
+                          : 'border-black/10 hover:scale-105 dark:border-white/15'
                       }`}
                     >
                       <span className={`h-4 w-4 rounded-full ${a.dot}`} />
@@ -624,14 +636,15 @@ export function SettingsModal({
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Langue</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Langue de l’interface et des réponses</p>
+                  <p className="font-medium">{ts.language}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.languageDesc}</p>
                 </div>
                 <select
                   value={profile.language}
-                  onChange={(e) =>
-                    onUpdateProfile({ language: e.target.value as UserProfile['language'] })
-                  }
+                  onChange={(e) => {
+                    onUpdateProfile({ language: e.target.value as UserProfile['language'] });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
                   <option value="fr">Français</option>
@@ -642,19 +655,20 @@ export function SettingsModal({
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Langue parlée</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Dictée et mode vocal</p>
+                  <p className="font-medium">{ts.spokenLanguage}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.spokenLanguageDesc}</p>
                 </div>
                 <select
                   value={profile.spokenLanguage || 'auto'}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     onUpdateProfile({
                       spokenLanguage: e.target.value as NonNullable<UserProfile['spokenLanguage']>,
-                    })
-                  }
+                    });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
-                  <option value="auto">Détection auto</option>
+                  <option value="auto">{ts.autoDetect}</option>
                   <option value="fr">Français</option>
                   <option value="en">English</option>
                   <option value="es">Español</option>
@@ -663,82 +677,91 @@ export function SettingsModal({
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Mode par défaut</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Sélectionné à l’ouverture</p>
+                  <p className="font-medium">{ts.defaultMode}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.defaultModeDesc}</p>
                 </div>
                 <select
                   value={profile.defaultModel}
-                  onChange={(e) =>
-                    onUpdateProfile({ defaultModel: e.target.value as ModelEngineId })
-                  }
+                  onChange={(e) => {
+                    onUpdateProfile({ defaultModel: e.target.value as ModelEngineId });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
                   <option value="auto">TDBG AI (Auto)</option>
-                  <option value="research">Mode Recherche</option>
+                  <option value="research">TDBG Research</option>
                   <option value="developer">TDBG Code</option>
-                  <option value="document">Mode Document</option>
-                  <option value="creative">Mode Créatif</option>
+                  <option value="document">TDBG Document</option>
+                  <option value="creative">TDBG Creative</option>
                 </select>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Style de réponse</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Niveau de détail par défaut</p>
+                  <p className="font-medium">{ts.responseStyle}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.responseStyleDesc}</p>
                 </div>
                 <select
                   value={profile.defaultStyle}
-                  onChange={(e) =>
-                    onUpdateProfile({ defaultStyle: e.target.value as ResponseStyle })
-                  }
+                  onChange={(e) => {
+                    onUpdateProfile({ defaultStyle: e.target.value as ResponseStyle });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
-                  <option value="concise">Concis</option>
-                  <option value="balanced">Équilibré</option>
-                  <option value="detailed">Détaillé</option>
+                  <option value="concise">{ts.concise}</option>
+                  <option value="balanced">{ts.balanced}</option>
+                  <option value="detailed">{ts.detailed}</option>
                 </select>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Niveau de réflexion</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Vitesse vs profondeur</p>
+                  <p className="font-medium">{ts.thinkingLevel}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.thinkingLevelDesc}</p>
                 </div>
                 <select
                   value={profile.defaultThinkingLevel}
-                  onChange={(e) =>
-                    onUpdateProfile({ defaultThinkingLevel: e.target.value as ThinkingLevel })
-                  }
+                  onChange={(e) => {
+                    onUpdateProfile({ defaultThinkingLevel: e.target.value as ThinkingLevel });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
-                  <option value="minimal">Rapide</option>
-                  <option value="low">Standard</option>
-                  <option value="medium">Moyen</option>
-                  <option value="high">Approfondi</option>
+                  <option value="minimal">{ts.fast}</option>
+                  <option value="low">{ts.standard}</option>
+                  <option value="medium">{ts.medium}</option>
+                  <option value="high">{ts.deep}</option>
                 </select>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Afficher des suggestions de suivi</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Idées rapides après une réponse</p>
+                  <p className="font-medium">{ts.followUpsTitle}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.followUpsDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={profile.showFollowUps !== false}
-                  onChange={(next) => onUpdateProfile({ showFollowUps: next })}
-                  label="Suggestions de suivi"
+                  onChange={(next) => {
+                    onUpdateProfile({ showFollowUps: next });
+                    flashSaved();
+                  }}
+                  label={ts.followUpsTitle}
                 />
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Toujours afficher le code</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Développe les blocs de code dans l’analyse</p>
+                  <p className="font-medium">{ts.alwaysCodeTitle}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.alwaysCodeDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={Boolean(profile.alwaysShowCode)}
-                  onChange={(next) => onUpdateProfile({ alwaysShowCode: next })}
-                  label="Toujours afficher le code"
+                  onChange={(next) => {
+                    onUpdateProfile({ alwaysShowCode: next });
+                    flashSaved();
+                  }}
+                  label={ts.alwaysCodeTitle}
                 />
               </div>
             </div>
@@ -748,15 +771,15 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div className="min-w-0">
-                  <p className="font-medium">Réponses du chat</p>
+                  <p className="font-medium">{ts.chatReplies}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
                     {notifPerm === 'unsupported'
-                      ? 'Non prises en charge par ce navigateur'
+                      ? ts.notifUnsupported
                       : notifPerm === 'denied'
-                      ? 'Bloquées dans les réglages du navigateur'
+                      ? ts.notifDenied
                       : notifEnabled
-                      ? 'Alertes actives quand l’onglet est en arrière-plan'
-                      : 'Recevez une alerte dès qu’une réponse est prête'}
+                      ? ts.notifActive
+                      : ts.notifPrompt}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -766,44 +789,50 @@ export function SettingsModal({
                       onClick={handleTestNotification}
                       className="rounded-lg border border-black/15 px-2.5 py-1 text-[11px] font-medium hover:bg-black/5 dark:border-white/15 dark:hover:bg-white/10"
                     >
-                      Tester
+                      {ts.test}
                     </button>
                   )}
                   <ToggleSwitch
                     checked={notifEnabled && profile.notifyResponses !== false}
                     disabled={notifPerm === 'unsupported' || notifPerm === 'denied'}
                     onChange={() => void handleToggleNotifications()}
-                    label="Notifications des réponses"
+                    label={ts.chatReplies}
                   />
                 </div>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Analyses longues &amp; images</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Alerte à la fin d’une tâche TDBG ASTRA.2.0 ou OMNI</p>
+                  <p className="font-medium">{ts.longTasks}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.longTasksDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={profile.notifyTasks !== false}
-                  onChange={(next) => onUpdateProfile({ notifyTasks: next })}
-                  label="Notifications des tâches"
+                  onChange={(next) => {
+                    onUpdateProfile({ notifyTasks: next });
+                    flashSaved();
+                  }}
+                  label={ts.longTasks}
                 />
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Son discret</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Jouer un bip léger en arrière-plan</p>
+                  <p className="font-medium">{ts.subtleSound}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.subtleSoundDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={Boolean(profile.notifySound)}
-                  onChange={(next) => onUpdateProfile({ notifySound: next })}
-                  label="Son de notification"
+                  onChange={(next) => {
+                    onUpdateProfile({ notifySound: next });
+                    flashSaved();
+                  }}
+                  label={ts.subtleSound}
                 />
               </div>
 
               {notifFeedback && (
-                <p className="mt-3 text-xs font-medium text-[#10A37F]">{notifFeedback}</p>
+                <p className="mt-3 text-xs font-medium text-[var(--tdbg-accent-link)]">{notifFeedback}</p>
               )}
             </div>
           )}
@@ -813,22 +842,23 @@ export function SettingsModal({
               <div className={rowClass}>
                 <div>
                   <p className="flex items-center gap-1.5 font-medium">
-                    <Globe className="h-3.5 w-3.5 text-[#10A37F]" />
-                    Recherche web automatique
+                    <Globe className="h-3.5 w-3.5 text-[var(--tdbg-accent-link)]" />
+                    {ts.autoWebSearch}
                   </p>
-                  <p className="text-[11px] text-[#8E8E8E]">
-                    Vérifie automatiquement l’actualité, les prix, la météo et les scores en direct
-                  </p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.autoWebSearchDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={profile.autoWebSearch !== false}
-                  onChange={(next) => onUpdateProfile({ autoWebSearch: next })}
-                  label="Recherche web automatique"
+                  onChange={(next) => {
+                    onUpdateProfile({ autoWebSearch: next });
+                    flashSaved();
+                  }}
+                  label={ts.autoWebSearch}
                 />
               </div>
 
               <div className="space-y-2 border-b border-black/8 pb-4 dark:border-white/8">
-                <p className="text-xs font-medium">Traits de personnalité</p>
+                <p className="text-xs font-medium">{ts.personalityTraits}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {PERSONALITY_TRAITS.map((trait) => {
                     const selected = (profile.personalityTraits || []).includes(trait);
@@ -836,10 +866,13 @@ export function SettingsModal({
                       <button
                         key={trait}
                         type="button"
-                        onClick={() => toggleTrait(trait)}
+                        onClick={() => {
+                          toggleTrait(trait);
+                          flashSaved();
+                        }}
                         className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
                           selected
-                            ? 'border-[#0D0D0D] bg-[#0D0D0D] text-white dark:border-[#ECECEC] dark:bg-[#ECECEC] dark:text-[#212121]'
+                            ? 'border-[var(--tdbg-accent)] bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)]'
                             : 'border-black/12 text-[#5D5D5D] hover:bg-black/5 dark:border-white/15 dark:text-[#B4B4B4] dark:hover:bg-white/10'
                         }`}
                       >
@@ -851,36 +884,39 @@ export function SettingsModal({
               </div>
 
               <div className="space-y-1.5 border-b border-black/8 pb-4 dark:border-white/8">
-                <label className="text-xs font-medium">Instructions personnalisées</label>
+                <label className="text-xs font-medium">{ts.customInstructions}</label>
                 <textarea
                   value={instrDraft}
                   onChange={(e) => setInstrDraft(e.target.value)}
                   rows={3}
-                  placeholder="Ex : Je suis étudiant au Burkina Faso. Réponds de manière claire avec des exemples concrets."
+                  placeholder={ts.customInstructionsPlaceholder}
                   className="w-full resize-none rounded-xl border border-black/10 bg-black/4 p-3 text-xs focus:outline-none dark:border-white/10 dark:bg-[#212121]"
                 />
                 <button
                   type="button"
                   onClick={() => {
                     onUpdateProfile({ customInstructions: instrDraft });
-                    flashSaved('Instructions enregistrées');
+                    flashSaved(ts.savedInstr);
                   }}
-                  className="rounded-lg bg-[#0D0D0D] px-3.5 py-1.5 text-xs font-medium text-white dark:bg-white dark:text-[#0D0D0D]"
+                  className="rounded-lg bg-[var(--tdbg-accent)] px-3.5 py-1.5 text-xs font-medium text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-90"
                 >
-                  Sauvegarder
+                  {ts.save}
                 </button>
               </div>
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-xs font-medium">Référencer les mémoires enregistrées</p>
-                    <p className="text-[11px] text-[#8E8E8E]">TDBG AI mémorise vos préférences clés</p>
+                    <p className="text-xs font-medium">{ts.memoryTitle}</p>
+                    <p className="text-[11px] text-[#8E8E8E]">{ts.memoryDesc}</p>
                   </div>
                   <ToggleSwitch
                     checked={profile.memoryEnabled}
-                    onChange={(next) => onUpdateProfile({ memoryEnabled: next })}
-                    label="Activer la mémoire"
+                    onChange={(next) => {
+                      onUpdateProfile({ memoryEnabled: next });
+                      flashSaved();
+                    }}
+                    label={ts.memoryTitle}
                   />
                 </div>
                 <div className="flex gap-2">
@@ -888,7 +924,7 @@ export function SettingsModal({
                     type="text"
                     value={memDraft}
                     onChange={(e) => setMemDraft(e.target.value)}
-                    placeholder="Ajouter une préférence mémorisée…"
+                    placeholder={ts.memoryPlaceholder}
                     className="flex-1 rounded-lg border border-black/10 bg-black/4 px-3 py-1.5 text-xs focus:outline-none dark:border-white/10 dark:bg-[#212121]"
                   />
                   <button
@@ -906,8 +942,9 @@ export function SettingsModal({
                         ],
                       });
                       setMemDraft('');
+                      flashSaved();
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#0D0D0D] px-2.5 py-1.5 text-xs text-white dark:bg-[#ECECEC] dark:text-[#212121]"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[var(--tdbg-accent)] px-2.5 py-1.5 text-xs text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-90"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -941,12 +978,15 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Voix par défaut</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Utilisée dans le mode vocal en temps réel</p>
+                  <p className="font-medium">{ts.defaultVoice}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.defaultVoiceDesc}</p>
                 </div>
                 <select
                   value={profile.voiceName || 'Zephyr'}
-                  onChange={(e) => onUpdateProfile({ voiceName: e.target.value as VoiceId })}
+                  onChange={(e) => {
+                    onUpdateProfile({ voiceName: e.target.value as VoiceId });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
                   {VOICE_OPTIONS_SETTINGS.map((v) => (
@@ -959,45 +999,50 @@ export function SettingsModal({
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Recherche web en temps réel (Vocal)</p>
-                  <p className="text-[11px] text-[#8E8E8E]">
-                    Permet à la voix de vérifier l’actualité, la météo et les faits du jour en direct
-                  </p>
+                  <p className="font-medium">{ts.voiceWebSearch}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.voiceWebSearchDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={profile.voiceWebSearch !== false}
-                  onChange={(next) => onUpdateProfile({ voiceWebSearch: next })}
-                  label="Recherche web en mode vocal"
+                  onChange={(next) => {
+                    onUpdateProfile({ voiceWebSearch: next });
+                    flashSaved();
+                  }}
+                  label={ts.voiceWebSearch}
                 />
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Sous-titres en direct</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Affiche la transcription pendant l’appel vocal</p>
+                  <p className="font-medium">{ts.liveCaptions}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.liveCaptionsDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={profile.voiceCaptions === true}
-                  onChange={(next) => onUpdateProfile({ voiceCaptions: next })}
-                  label="Sous-titres en direct"
+                  onChange={(next) => {
+                    onUpdateProfile({ voiceCaptions: next });
+                    flashSaved();
+                  }}
+                  label={ts.liveCaptions}
                 />
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Langue de dictée</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Reconnaissance vocale du micro</p>
+                  <p className="font-medium">{ts.dictationLang}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.dictationLangDesc}</p>
                 </div>
                 <select
                   value={profile.spokenLanguage || 'auto'}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     onUpdateProfile({
                       spokenLanguage: e.target.value as NonNullable<UserProfile['spokenLanguage']>,
-                    })
-                  }
+                    });
+                    flashSaved();
+                  }}
                   className={selectClass}
                 >
-                  <option value="auto">Détection auto</option>
+                  <option value="auto">{ts.autoDetect}</option>
                   <option value="fr">Français</option>
                   <option value="en">English</option>
                   <option value="es">Español</option>
@@ -1010,23 +1055,24 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Améliorer TDBG AI pour tous</p>
-                  <p className="text-[11px] text-[#8E8E8E]">
-                    Préférence de confidentialité sur vos conversations locales
-                  </p>
+                  <p className="font-medium">{ts.improveModel}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.improveModelDesc}</p>
                 </div>
                 <ToggleSwitch
                   checked={Boolean(profile.allowModelImprovement)}
-                  onChange={(next) => onUpdateProfile({ allowModelImprovement: next })}
-                  label="Améliorer le modèle"
+                  onChange={(next) => {
+                    onUpdateProfile({ allowModelImprovement: next });
+                    flashSaved();
+                  }}
+                  label={ts.improveModel}
                 />
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Exporter mes données</p>
+                  <p className="font-medium">{ts.exportData}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
-                    {conversations.length} chat(s) · {storedFiles.length} fichier(s)
+                    {conversations.length} chat(s) · {storedFiles.length} file(s)
                   </p>
                 </div>
                 <button
@@ -1035,14 +1081,14 @@ export function SettingsModal({
                   className="inline-flex items-center gap-1.5 rounded-full border border-black/15 px-3.5 py-1.5 text-xs font-medium hover:bg-black/5 dark:border-white/15 dark:hover:bg-white/10"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Exporter
+                  {ts.export}
                 </button>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Supprimer tous les chats</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Action irréversible sur cet appareil</p>
+                  <p className="font-medium">{ts.deleteChats}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.deleteChatsDesc}</p>
                 </div>
                 {confirmDelete ? (
                   <div className="flex gap-2">
@@ -1055,14 +1101,14 @@ export function SettingsModal({
                       }}
                       className="rounded-full bg-red-600 px-3 py-1.5 text-xs font-medium text-white"
                     >
-                      Confirmer
+                      {ts.confirm}
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
                       className="rounded-full border border-black/15 px-3 py-1.5 text-xs dark:border-white/15"
                     >
-                      Annuler
+                      {ts.cancel}
                     </button>
                   </div>
                 ) : (
@@ -1071,7 +1117,7 @@ export function SettingsModal({
                     onClick={() => setConfirmDelete(true)}
                     className="rounded-full border border-red-500/40 px-3.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
                   >
-                    Tout effacer
+                    {ts.eraseAll}
                   </button>
                 )}
               </div>
@@ -1082,41 +1128,39 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Compte Google</p>
+                  <p className="font-medium">{ts.googleAccount}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
-                    {isGoogleConnected
-                      ? `Synchronisé avec ${googleUser?.email}`
-                      : 'Session locale invité — connectez Google pour synchroniser'}
+                    {isGoogleConnected ? googleUser?.email : ts.guestNoEmail}
                   </p>
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
                     isGoogleConnected
-                      ? 'bg-[#10A37F]/12 text-[#10A37F]'
+                      ? 'bg-[var(--tdbg-accent-soft)] text-[var(--tdbg-accent-link)]'
                       : 'bg-black/8 text-[#5D5D5D] dark:bg-white/10 dark:text-[#B4B4B4]'
                   }`}
                 >
-                  {isGoogleConnected ? 'Connecté' : 'Invité'}
+                  {isGoogleConnected ? ts.connected : ts.guest}
                 </span>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Recherche Web en direct</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Actualités, météo, sports et sources vérifiées</p>
+                  <p className="font-medium">{ts.liveSearchApp}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.liveSearchAppDesc}</p>
                 </div>
-                <span className="rounded-full bg-[#10A37F]/12 px-2.5 py-1 text-[11px] font-medium text-[#10A37F]">
-                  Actif
+                <span className="rounded-full bg-[var(--tdbg-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--tdbg-accent-link)]">
+                  {ts.activeBadge}
                 </span>
               </div>
 
               <div className={rowClass}>
                 <div>
                   <p className="font-medium">TDBG OMNI &amp; TDBG ASTRA.2.0</p>
-                  <p className="text-[11px] text-[#8E8E8E]">Génération visuelle et analyses multi-angles</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.omniAppDesc}</p>
                 </div>
-                <span className="rounded-full bg-[#10A37F]/12 px-2.5 py-1 text-[11px] font-medium text-[#10A37F]">
-                  Actif
+                <span className="rounded-full bg-[var(--tdbg-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--tdbg-accent-link)]">
+                  {ts.activeBadge}
                 </span>
               </div>
             </div>
@@ -1126,21 +1170,19 @@ export function SettingsModal({
             <div>
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Protection de session</p>
-                  <p className="text-[11px] text-[#8E8E8E]">
-                    Connexion chiffrée HTTPS · en-têtes de sécurité et protection anti-abus actifs
-                  </p>
+                  <p className="font-medium">{ts.sessionProt}</p>
+                  <p className="text-[11px] text-[#8E8E8E]">{ts.sessionProtDesc}</p>
                 </div>
-                <span className="rounded-full bg-[#10A37F]/12 px-2.5 py-1 text-[11px] font-medium text-[#10A37F]">
-                  Sécurisé
+                <span className="rounded-full bg-[var(--tdbg-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--tdbg-accent-link)]">
+                  {ts.secured}
                 </span>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Se déconnecter de cet appareil</p>
+                  <p className="font-medium">{ts.signOutDevice}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
-                    {isGoogleConnected ? `Session active : ${googleUser?.email}` : 'Aucune session Google connectée'}
+                    {isGoogleConnected ? googleUser?.email : ts.noGoogleSession}
                   </p>
                 </div>
                 {isGoogleConnected && onSignOut ? (
@@ -1153,10 +1195,10 @@ export function SettingsModal({
                     className="inline-flex items-center gap-1.5 rounded-full border border-red-500/40 px-3.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-500/10 dark:text-red-400"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    Déconnecter
+                    {ts.signOut}
                   </button>
                 ) : (
-                  <span className="text-xs text-[#8E8E8E]">Invité</span>
+                  <span className="text-xs text-[#8E8E8E]">{ts.guest}</span>
                 )}
               </div>
             </div>
@@ -1165,7 +1207,7 @@ export function SettingsModal({
           {tab === 'account' && (
             <div className="space-y-4">
               <div className="space-y-1.5 border-b border-black/8 pb-4 dark:border-white/8">
-                <label className="text-xs font-medium text-[#8E8E8E]">Nom du profil</label>
+                <label className="text-xs font-medium text-[#8E8E8E]">{ts.profileName}</label>
                 <div className="flex gap-2">
                   <input
                     type="text"
@@ -1177,27 +1219,27 @@ export function SettingsModal({
                     type="button"
                     onClick={() => {
                       onUpdateProfile({ name: nameDraft.trim() || 'Utilisateur' });
-                      flashSaved('Profil mis à jour');
+                      flashSaved(ts.savedProfile);
                     }}
-                    className="rounded-lg bg-[#0D0D0D] px-3.5 py-2 text-xs font-medium text-white dark:bg-white dark:text-[#0D0D0D]"
+                    className="rounded-lg bg-[var(--tdbg-accent)] px-3.5 py-2 text-xs font-medium text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-90"
                   >
-                    Enregistrer
+                    {ts.save}
                   </button>
                 </div>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Adresse e-mail</p>
+                  <p className="font-medium">{ts.email}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
-                    {googleUser?.email || profile.email || 'Session invité sans e-mail'}
+                    {googleUser?.email || profile.email || ts.guestNoEmail}
                   </p>
                 </div>
               </div>
 
               <div className={rowClass}>
                 <div>
-                  <p className="font-medium">Abonnement TDBG AI</p>
+                  <p className="font-medium">{ts.subscription}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
                     {currentPlanDef.name} · {currentPlanDef.priceFcfa} ({currentPlanDef.priceEur}) / mois
                   </p>
@@ -1206,9 +1248,9 @@ export function SettingsModal({
                   <button
                     type="button"
                     onClick={onOpenPricing}
-                    className="rounded-full bg-[#0D0D0D] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 dark:bg-[#ECECEC] dark:text-[#212121]"
+                    className="rounded-full bg-[var(--tdbg-accent)] px-4 py-1.5 text-xs font-medium text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-90"
                   >
-                    Gérer l’offre
+                    {ts.managePlan}
                   </button>
                 )}
               </div>

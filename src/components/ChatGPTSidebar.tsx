@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { ASSETS } from '../lib/constants.ts';
+import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import type { GoogleAccountInfo } from '../lib/auth.ts';
 import type { Conversation, ModelEngineId, UserProfile } from '../types/tdbg.ts';
 
@@ -129,6 +130,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   const [renameDraft, setRenameDraft] = useState('');
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const t = UI_TEXT[resolveLang(profile.language)];
 
   const { pinnedList, grouped } = useMemo(() => {
     const pinned = conversations
@@ -296,7 +298,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-red-600 hover:bg-red-500/10 dark:text-red-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Supprimer
+                      {t.delete}
                     </button>
                   )}
                 </div>
@@ -350,8 +352,8 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
             <button
               type="button"
               onClick={onToggleCollapse}
-              title="Fermer la barre latérale"
-              aria-label="Fermer la barre latérale"
+              title={t.closeSidebar}
+              aria-label={t.closeSidebar}
               className="hidden rounded-lg p-2 text-[#5D5D5D] transition-colors hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] dark:hover:text-white lg:inline-flex"
             >
               <PanelLeftClose className="h-[18px] w-[18px]" />
@@ -359,7 +361,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
             <button
               type="button"
               onClick={onCloseMobile}
-              aria-label="Fermer le menu"
+              aria-label={t.closeMenu}
               className="rounded-lg p-2 text-[#5D5D5D] hover:bg-black/6 dark:text-[#B4B4B4] dark:hover:bg-[#2F2F2F] lg:hidden"
             >
               <X className="h-[18px] w-[18px]" />
@@ -380,7 +382,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
               className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
             >
               <PenSquare className="h-[17px] w-[17px] shrink-0" />
-              <span>Nouveau chat</span>
+              <span>{t.newChat}</span>
             </button>
 
             <button
@@ -392,7 +394,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
               className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
             >
               <Search className="h-[17px] w-[17px] shrink-0" />
-              <span>Rechercher des chats</span>
+              <span>{t.searchChats}</span>
             </button>
 
             <button
@@ -404,13 +406,13 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
               className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[14px] text-[#0D0D0D] transition-colors hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121] whitespace-nowrap"
             >
               <ImageIcon className="h-[17px] w-[17px] shrink-0" />
-              <span>Bibliothèque</span>
+              <span>{t.library}</span>
             </button>
           </div>
 
           {/* GPTs-style TDBG Shortcuts */}
           <div className="space-y-0.5 pb-4">
-            <p className="px-2.5 pb-1 text-[12px] font-semibold text-[#8E8E8E]">Explorer</p>
+            <p className="px-2.5 pb-1 text-[12px] font-semibold text-[#8E8E8E]">{t.explore}</p>
             <button
               type="button"
               onClick={() => {
@@ -462,14 +464,14 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
           {/* Pinned & Date-Grouped Chats */}
           <div>
             {pinnedList.length === 0 && grouped.length === 0 ? (
-              <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">Aucun chat pour le moment</p>
+              <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">{t.noChats}</p>
             ) : (
               <>
                 {pinnedList.length > 0 && (
                   <div className="mb-3">
                     <p className="flex items-center gap-1.5 px-2.5 pb-1 pt-2 text-[12px] font-semibold text-[#8E8E8E]">
                       <Pin className="h-3 w-3 text-[#8E8E8E]" />
-                      Épinglés
+                      {t.pinned}
                     </p>
                     <ul className="space-y-0.5">
                       {pinnedList.map(renderConversationRow)}
@@ -496,10 +498,10 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
           {!googleUser || googleUser.isAnonymous ? (
             <div className="rounded-2xl border border-black/10 bg-white p-3.5 dark:border-white/10 dark:bg-[#212121]">
               <p className="text-[13px] font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
-                Enregistrez votre profil
+                {t.saveProfileTitle}
               </p>
               <p className="mt-1 text-[11.5px] leading-relaxed text-[#8E8E8E]">
-                Connectez-vous avec Google pour retrouver votre nom, photo et paramètres.
+                {t.saveProfileDesc}
               </p>
               <div className="mt-3 flex flex-col gap-1.5">
                 <button
@@ -508,9 +510,9 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                     onOpenAuth('signup');
                     onCloseMobile();
                   }}
-                  className="w-full rounded-full bg-[#0D0D0D] py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 dark:bg-white dark:text-[#0D0D0D]"
+                  className="w-full rounded-full bg-[var(--tdbg-accent)] py-2 text-xs font-medium text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-90"
                 >
-                  S&apos;inscrire
+                  {t.signUp}
                 </button>
                 <button
                   type="button"
@@ -520,7 +522,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                   }}
                   className="w-full rounded-full border border-black/15 py-2 text-xs font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/20 dark:text-[#ECECEC] dark:hover:bg-white/10"
                 >
-                  Se connecter
+                  {t.signIn}
                 </button>
               </div>
               <div className="mt-2.5 flex items-center justify-between border-t border-black/8 pt-2 dark:border-white/8">
@@ -533,12 +535,12 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                   className="inline-flex items-center gap-1.5 text-[11.5px] text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#9B9B9B] dark:hover:text-white"
                 >
                   <Settings className="h-3.5 w-3.5" />
-                  Paramètres
+                  {t.settings}
                 </button>
                 <button
                   type="button"
                   onClick={onToggleTheme}
-                  aria-label="Changer de thème"
+                  aria-label={t.changeTheme}
                   className="rounded-md p-1 text-[#5D5D5D] hover:bg-black/5 dark:text-[#9B9B9B] dark:hover:bg-white/10"
                 >
                   {profile.theme === 'dark' ? (
@@ -571,7 +573,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
                     >
                       <Sparkles className="h-4 w-4 text-[#8E8E8E]" />
-                      Passer à TDBG Plus
+                      {t.upgradePlus}
                     </button>
 
                     <button
@@ -583,7 +585,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                       className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
                     >
                       <Settings className="h-4 w-4 text-[#8E8E8E]" />
-                      Paramètres
+                      {t.settings}
                     </button>
 
                     <button

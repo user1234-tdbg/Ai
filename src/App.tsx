@@ -74,7 +74,7 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile>(() => loadProfile());
   const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations());
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [activeMode, setActiveMode] = useState<ActiveChatMode>('auto');
+  const [activeMode, setActiveMode] = useState<ActiveChatMode>(() => profile.defaultModel || 'auto');
   const [storedFiles, setStoredFiles] = useState<StoredFileRecord[]>(() => loadStoredFiles());
   const [sharedIdParam, setSharedIdParam] = useState<string | null>(() => {
     try {
@@ -170,6 +170,19 @@ export default function App() {
       return () => media.removeEventListener('change', applyTheme);
     }
   }, [profile.theme, profile.themeMode]);
+
+  // Sync user-selected accent color, language, and code expansion globally via HTML attributes
+  useEffect(() => {
+    document.documentElement.dataset.accent = profile.accentColor || 'default';
+  }, [profile.accentColor]);
+
+  useEffect(() => {
+    document.documentElement.lang = profile.language || 'fr';
+  }, [profile.language]);
+
+  useEffect(() => {
+    document.documentElement.dataset.alwaysShowCode = profile.alwaysShowCode ? 'true' : 'false';
+  }, [profile.alwaysShowCode]);
 
   // Show sidebar automatically for 5 seconds when the app opens, then close it
   useEffect(() => {
@@ -631,11 +644,14 @@ export default function App() {
 
   const handleNewAutoChat = useCallback(() => {
     setActiveConversationId(null);
-    setActiveMode('auto');
+    setActiveMode(profileRef.current.defaultModel || 'auto');
   }, []);
 
   const handleUpdateProfile = useCallback((patch: Partial<UserProfile>) => {
     setProfile((prev) => ({ ...prev, ...patch }));
+    if (patch.defaultModel && !activeConversationIdRef.current) {
+      setActiveMode(patch.defaultModel);
+    }
   }, []);
 
   const handleToggleTheme = useCallback(() => {

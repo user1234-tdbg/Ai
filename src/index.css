@@ -8,7 +8,81 @@
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, "JetBrains Mono", "Liberation Mono", "Courier New", monospace;
 }
 
+/* Global accent color themes synced from Settings -> Général -> Couleur d’accentuation */
+:root,
+:root[data-accent="default"] {
+  --tdbg-accent: #0D0D0D;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(13, 13, 13, 0.09);
+  --tdbg-accent-link: #2E7D6B;
+}
+.dark,
+.dark[data-accent="default"] {
+  --tdbg-accent: #ECECEC;
+  --tdbg-accent-fg: #212121;
+  --tdbg-accent-soft: rgba(236, 236, 236, 0.14);
+  --tdbg-accent-link: #78B8A7;
+}
+:root[data-accent="emerald"] {
+  --tdbg-accent: #0E9372;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(16, 163, 127, 0.14);
+  --tdbg-accent-link: #0E9372;
+}
+.dark[data-accent="emerald"] {
+  --tdbg-accent: #10A37F;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(16, 163, 127, 0.22);
+  --tdbg-accent-link: #34D399;
+}
+:root[data-accent="blue"] {
+  --tdbg-accent: #2563EB;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(37, 99, 235, 0.13);
+  --tdbg-accent-link: #2563EB;
+}
+.dark[data-accent="blue"] {
+  --tdbg-accent: #3B82F6;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(59, 130, 246, 0.22);
+  --tdbg-accent-link: #60A5FA;
+}
+:root[data-accent="purple"] {
+  --tdbg-accent: #7C3AED;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(124, 58, 237, 0.13);
+  --tdbg-accent-link: #7C3AED;
+}
+.dark[data-accent="purple"] {
+  --tdbg-accent: #8B5CF6;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(139, 92, 246, 0.22);
+  --tdbg-accent-link: #A78BFA;
+}
+:root[data-accent="slate"] {
+  --tdbg-accent: #475569;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(71, 85, 105, 0.15);
+  --tdbg-accent-link: #475569;
+}
+.dark[data-accent="slate"] {
+  --tdbg-accent: #64748B;
+  --tdbg-accent-fg: #FFFFFF;
+  --tdbg-accent-soft: rgba(100, 116, 139, 0.26);
+  --tdbg-accent-link: #CBD5E1;
+}
+
 @layer base {
+  ::selection {
+    background-color: var(--tdbg-accent-soft);
+  }
+  :root[data-always-show-code="false"] .tdbg-code-pre {
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  :root[data-always-show-code="true"] .tdbg-code-pre {
+    max-height: none;
+  }
   html,
   body {
     font-family: var(--font-sans);
@@ -161,13 +235,13 @@
   white-space: nowrap;
 }
 .tdbg-prose a {
-  color: #2e7d6b;
+  color: var(--tdbg-accent-link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
 }
 .dark .tdbg-prose a {
-  color: #78b8a7;
+  color: var(--tdbg-accent-link);
 }
 .tdbg-prose hr {
   border: none;

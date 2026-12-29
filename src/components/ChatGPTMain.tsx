@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
 import { processUploadedFile } from '../lib/files.ts';
+import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import {
   downloadImageAsPng,
   imageUrlToPngBase64,
@@ -1205,7 +1206,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       } else {
         const apiModelId: ModelEngineId =
           effectiveMode === 'reasoning' || effectiveMode === 'about' ? 'auto' : effectiveMode;
-        const thinking: ThinkingLevel = effectiveDeepAnalysis ? 'high' : effectiveModeObj.thinking;
+        const thinking: ThinkingLevel = effectiveDeepAnalysis
+          ? 'high'
+          : profile.defaultThinkingLevel || effectiveModeObj.thinking;
 
         // Generate an accompanying HD illustration in parallel when user asks for an illustrated explanation/diagram
         const companionImagePromise = wantsIllustratedExplanation
@@ -1426,11 +1429,15 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       setLocalMessages(finalList);
       persistConv(finalList);
 
-      if (!hadError && !userAborted && profile.notifyResponses !== false) {
+      const shouldNotify = generatedImageUrl
+        ? profile.notifyTasks !== false
+        : profile.notifyResponses !== false;
+      if (!hadError && !userAborted && shouldNotify) {
         notifyIfBackground({
           title: generatedImageUrl ? 'TDBG AI · Image prête' : 'TDBG AI · Réponse prête',
           body: assistantContent.replace(/[#*`>$]/g, '').slice(0, 140),
           tag: 'tdbg-reply',
+          sound: Boolean(profile.notifySound),
         });
       }
 
@@ -1827,7 +1834,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     } catch {
       setListening(false);
     }
-  }, [profile.language]);
+  }, [profile.language, profile.spokenLanguage]);
 
   const shouldShowMicModal = async (): Promise<boolean> => {
     try {
@@ -2119,12 +2126,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           }}
           placeholder={
             uploading
-              ? 'Lecture du fichier…'
+              ? UI_TEXT[resolveLang(profile.language)].readingFile
               : activeMode === 'gauth'
-              ? 'Décrivez l’illustration ou le visuel à générer…'
+              ? UI_TEXT[resolveLang(profile.language)].omniPlaceholder
               : activeMode === 'developer'
-              ? 'Décrivez le code HTML, React ou TypeScript à générer…'
-              : 'Poser une question'
+              ? UI_TEXT[resolveLang(profile.language)].codePlaceholder
+              : UI_TEXT[resolveLang(profile.language)].askPlaceholder
           }
           rows={1}
           className="w-full resize-none bg-transparent px-2.5 py-1 text-[16px] leading-[1.5] text-[#0D0D0D] placeholder:text-[#8E8E8E] focus:outline-none dark:text-[#ECECEC] dark:placeholder:text-[#9B9B9B]"
@@ -2191,7 +2198,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                     onClick={() => setImageQuality('normal')}
                     className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
                       imageQuality === 'normal'
-                        ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
+                        ? 'bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)]'
                         : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                     }`}
                   >
@@ -2251,7 +2258,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                       onClick={() => setAspectRatio(ratio)}
                       className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
                         aspectRatio === ratio
-                          ? 'bg-[#0D0D0D] text-white dark:bg-white dark:text-[#0D0D0D]'
+                          ? 'bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)]'
                           : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                       }`}
                     >
@@ -2306,12 +2313,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   onClick={() => setWebSearch((v) => !v)}
                   className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors whitespace-nowrap ${
                     webSearch
-                      ? 'bg-[#0D0D0D]/10 text-[#0D0D0D] dark:bg-white/15 dark:text-white'
+                      ? 'bg-[var(--tdbg-accent-soft)] text-[var(--tdbg-accent-link)]'
                       : 'text-[#5D5D5D] hover:bg-black/6 hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:bg-white/10 dark:hover:text-white'
                   }`}
                 >
                   <Globe className="h-4 w-4" />
-                  <span>Rechercher</span>
+                  <span>{UI_TEXT[resolveLang(profile.language)].searchBtn}</span>
                 </button>
               </div>
             )}
@@ -2337,7 +2344,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 type="button"
                 onClick={() => abortRef.current?.abort()}
                 aria-label="Arrêter"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 dark:bg-[#ECECEC] dark:text-[#212121]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-85"
               >
                 <Square className="h-3.5 w-3.5 fill-current" />
               </button>
@@ -2347,7 +2354,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 onClick={() => sendMessage()}
                 disabled={uploading}
                 aria-label="Envoyer"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-[#ECECEC] dark:text-[#212121]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ArrowUp className="h-[19px] w-[19px]" />
               </button>
@@ -2357,7 +2364,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 onClick={openLiveVoice}
                 title="Mode vocal en temps réel"
                 aria-label="Mode vocal en temps réel"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[#0D0D0D] text-white transition-all hover:opacity-85 active:scale-95 dark:bg-[#ECECEC] dark:text-[#212121]"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)] transition-all hover:opacity-85 active:scale-95"
               >
                 <AudioLines className="h-[19px] w-[19px]" />
               </button>
@@ -2505,37 +2512,25 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           <div className="relative z-10 flex w-full max-w-[768px] flex-col items-center">
             <h1 className="text-center text-[26px] font-medium leading-[1.25] tracking-[-0.02em] text-[#0D0D0D] dark:text-[#ECECEC] md:text-[32px]">
               {activeMode === 'gauth'
-                ? 'TDBG OMNI · Créez une image'
+                ? UI_TEXT[resolveLang(profile.language)].omniTitle
                 : activeMode === 'developer'
-                ? 'TDBG Code · Que construisons-nous ?'
+                ? UI_TEXT[resolveLang(profile.language)].codeTitle
                 : (() => {
+                    const t = UI_TEXT[resolveLang(profile.language)];
                     const firstName =
                       googleUser && !googleUser.isAnonymous
                         ? extractFirstName(googleUser.displayName, googleUser.email)
                         : null;
-                    const greetingsWithName = [
-                      `Bonjour ${firstName}, comment puis-je vous aider ?`,
-                      `Quelle aventure aujourd’hui, ${firstName} ?`,
-                      `À quoi pensez-vous aujourd’hui, ${firstName} ?`,
-                      `Prêt quand vous l’êtes, ${firstName}.`,
-                    ];
-                    const greetingsAnon = [
-                      'Comment puis-je vous aider ?',
-                      'Quelle aventure aujourd’hui ?',
-                      'À quoi pensez-vous aujourd’hui ?',
-                      'Par quoi commençons-nous ?',
-                    ];
-                    return firstName
-                      ? greetingsWithName[greetingVariant % greetingsWithName.length]
-                      : greetingsAnon[greetingVariant % greetingsAnon.length];
+                    const list = firstName ? t.greetingsName(firstName) : t.greetingsAnon;
+                    return list[greetingVariant % list.length];
                   })()}
             </h1>
             <p className="mb-3 mt-1.5 text-center text-[13.5px] text-[#8E8E8E]">
               {activeMode === 'gauth'
-                ? 'Images et schémas rapides · présentation épurée avec TDBG alpha'
+                ? UI_TEXT[resolveLang(profile.language)].omniSub
                 : activeMode === 'developer'
-                ? 'Code HTML, React, TypeScript avec aperçu en direct'
-                : 'Textuel · Explicatif · Illustratif · Créé au Burkina Faso'}
+                ? UI_TEXT[resolveLang(profile.language)].codeSub
+                : UI_TEXT[resolveLang(profile.language)].defaultSub}
             </p>
 
             {renderComposer(true, 'lg')}
@@ -2605,6 +2600,26 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   onRetryOffline={handleRetryOfflineMessage}
                   disabled={streaming}
                 />
+
+                {!streaming &&
+                  profile.showFollowUps !== false &&
+                  localMessages.length > 0 &&
+                  localMessages[localMessages.length - 1]?.role === 'assistant' &&
+                  !localMessages[localMessages.length - 1]?.isError &&
+                  !localMessages[localMessages.length - 1]?.imageDataUrl && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {UI_TEXT[resolveLang(profile.language)].followUps.map((f) => (
+                        <button
+                          key={f.label}
+                          type="button"
+                          onClick={() => void sendMessage(f.prompt)}
+                          className="rounded-full border border-black/10 bg-black/3 px-3 py-1.5 text-xs font-medium text-[#4D4D4D] transition-colors hover:border-[var(--tdbg-accent)] hover:bg-[var(--tdbg-accent-soft)] hover:text-[var(--tdbg-accent-link)] dark:border-white/12 dark:bg-white/5 dark:text-[#C4C4C4]"
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                 {/* Isolated Live Streaming Assistant Turn */}
                 {liveStream && (

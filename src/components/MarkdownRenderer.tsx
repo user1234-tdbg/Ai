@@ -123,7 +123,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
           />
         </div>
       ) : (
-        <pre className="overflow-x-auto p-4 text-[14px] leading-[1.6] font-mono">
+        <pre className="tdbg-code-pre overflow-x-auto p-4 text-[14px] leading-[1.6] font-mono">
           <code>{children}</code>
         </pre>
       )}
