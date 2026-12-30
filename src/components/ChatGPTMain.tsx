@@ -37,7 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
-import { processUploadedFile } from '../lib/files.ts';
+import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import {
   downloadImageAsPng,
@@ -966,7 +966,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       }
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
       const failures: string[] = [];
-      const CONCURRENCY = 6;
+      const CONCURRENCY = getUploadConcurrency();
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
         await Promise.all(
@@ -992,6 +992,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             }
           })
         );
+        if (i + CONCURRENCY < toProcess.length) {
+          await new Promise((resolve) => window.setTimeout(resolve, 16));
+        }
       }
       if (selected.length > toProcess.length) {
         failures.push(

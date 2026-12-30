@@ -286,20 +286,25 @@ export async function compressImageForStorage(
     { maxDim: Math.min(initialMaxDim, 384), quality: 0.42 },
   ];
 
-  for (const { maxDim, quality } of attempts) {
-    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-    const width = Math.max(1, Math.round(img.naturalWidth * scale));
-    const height = Math.max(1, Math.round(img.naturalHeight * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return undefined;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
-    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
-    if (jpegUrl.length <= maxChars) return jpegUrl;
+  const canvas = document.createElement('canvas');
+  try {
+    for (const { maxDim, quality } of attempts) {
+      const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+      const width = Math.max(1, Math.round(img.naturalWidth * scale));
+      const height = Math.max(1, Math.round(img.naturalHeight * scale));
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+      if (jpegUrl.length <= maxChars) return jpegUrl;
+    }
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
 
   return undefined;

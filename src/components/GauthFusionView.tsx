@@ -24,7 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
-import { processUploadedFile } from '../lib/files.ts';
+import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { compressImageForStorage, imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
 import { notifyIfBackground } from '../lib/notifications.ts';
@@ -314,7 +314,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       }
       const toProcess = selected.slice(0, Math.min(10, remainingSlots));
       const failures: string[] = [];
-      const CONCURRENCY = 6;
+      const CONCURRENCY = getUploadConcurrency();
       for (let i = 0; i < toProcess.length; i += CONCURRENCY) {
         const chunk = toProcess.slice(i, i + CONCURRENCY);
         await Promise.all(
@@ -340,6 +340,9 @@ export const GauthFusionView = memo(function GauthFusionView({
             }
           })
         );
+        if (i + CONCURRENCY < toProcess.length) {
+          await new Promise((resolve) => window.setTimeout(resolve, 16));
+        }
       }
       if (selected.length > toProcess.length) {
         failures.push(

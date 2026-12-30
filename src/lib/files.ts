@@ -1,8 +1,30 @@
 import type { Attachment } from '../types/tdbg.ts';
 
 const MAX_BYTES = 15 * 1024 * 1024; // 15 MB
-const MAX_IMAGE_DIM = 1280;
+const MAX_IMAGE_DIM_DESKTOP = 1280;
+const MAX_IMAGE_DIM_MOBILE = 1024;
 const MAX_LOCAL_TEXT_CHARS = 120_000;
+
+export function isLowMemoryOrMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const dm = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  return isMobile || (typeof dm === 'number' && dm <= 4);
+}
+
+export function getUploadConcurrency(): number {
+  return isLowMemoryOrMobileDevice() ? 1 : 2;
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  try {
+    canvas.width = 0;
+    canvas.height = 0;
+  } catch {
+    // Ignore cleanup failures
+  }
+}
 
 const LOCAL_TEXT_EXT_RE =
   /\.(txt|md|markdown|csv|tsv|json|xml|svg|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|java|c|cpp|cc|h|hpp|cs|go|rs|php|rb|sql|yaml|yml|toml|ini|env|log|sh|bash|bat|tex|latex|r|kt|swift)$/i;
@@ -174,59 +196,159 @@ function isHeicFile(mimeType: string, fileName: string): boolean {
   return /^image\/hei[cf]$/i.test(mimeType || '') || /\.(heic|heif)$/i.test(fileName || '');
 }
 
+/**
+ * Fast zero-decode image dimension reader (reads only the first 64 KB of the file, <1 ms).
+ * Lets createImageBitmap() decode directly at target size without allocating 50-400 MB raw bitmaps in RAM.
+ */
+async function readImageDimensions(file: File): Promise<{ width: number; height: number } | null> {
+  try {
+    const slice = await file.slice(0, 65536).arrayBuffer();
+    const view = new DataView(slice);
+    const len = view.byteLength;
+    if (len < 16) return null;
+
+    // PNG: signature + IHDR width/height at offsets 16..23
+    if (
+      len >= 24 &&
+      view.getUint32(0) === 0x89504e47 &&
+      view.getUint32(4) === 0x0d0a1a0a
+    ) {
+      const w = view.getUint32(16);
+      const h = view.getUint32(20);
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+
+    // GIF: GIF87a / GIF89a, little-endian uint16 at offsets 6 and 8
+    if (view.getUint8(0) === 0x47 && view.getUint8(1) === 0x49 && view.getUint8(2) === 0x46) {
+      const w = view.getUint16(6, true);
+      const h = view.getUint16(8, true);
+      if (w > 0 && h > 0) return { width: w, height: h };
+    }
+
+    // WebP: RIFF....WEBP (VP8X / VP8L / VP8)
+    if (
+      len >= 30 &&
+      view.getUint32(0) === 0x52494646 &&
+      view.getUint32(8) === 0x57454250
+    ) {
+      const chunk = view.getUint32(12);
+      if (chunk === 0x56503858 && len >= 30) {
+        const w = 1 + (view.getUint8(24) | (view.getUint8(25) << 8) | (view.getUint8(26) << 16));
+        const h = 1 + (view.getUint8(27) | (view.getUint8(28) << 8) | (view.getUint8(29) << 16));
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+      if (chunk === 0x56503820 && len >= 30) {
+        const w = view.getUint16(26, true) & 0x3fff;
+        const h = view.getUint16(28, true) & 0x3fff;
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+    }
+
+    // JPEG: scan SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 markers
+    if (view.getUint16(0) === 0xffd8) {
+      let offset = 2;
+      while (offset + 9 < len) {
+        if (view.getUint8(offset) !== 0xff) {
+          offset++;
+          continue;
+        }
+        const marker = view.getUint8(offset + 1);
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          offset += 2;
+          continue;
+        }
+        if (marker === 0xd9 || marker === 0xda) break;
+        const segLen = view.getUint16(offset + 2);
+        if (segLen < 2) break;
+        if (
+          (marker >= 0xc0 && marker <= 0xc3) ||
+          (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb)
+        ) {
+          const h = view.getUint16(offset + 5);
+          const w = view.getUint16(offset + 7);
+          if (w > 0 && h > 0) return { width: w, height: h };
+          break;
+        }
+        offset += 2 + segLen;
+      }
+    }
+  } catch {
+    // Fallback to standard decode
+  }
+  return null;
+}
+
 function drawBitmapOrImageToOutput(
   source: CanvasImageSource,
   natW: number,
   natH: number,
   safeMime: string,
-  fileSize: number
+  fileSize: number,
+  maxDim: number,
+  quality: number,
+  thumbMaxDim: number
 ): { base64: string; mimeType: string; previewUrl: string } | null {
   const safeW = natW || 1;
   const safeH = natH || 1;
-  const scale = Math.min(1, MAX_IMAGE_DIM / Math.max(safeW, safeH));
+  const scale = Math.min(1, maxDim / Math.max(safeW, safeH));
   const width = Math.max(1, Math.round(safeW * scale));
   const height = Math.max(1, Math.round(safeH * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.drawImage(source, 0, 0, width, height);
-  const keepPng = safeMime === 'image/png' && fileSize < 200_000;
-  const outMime = keepPng ? 'image/png' : 'image/jpeg';
-  const dataUrl = canvas.toDataURL(outMime, keepPng ? undefined : 0.78);
-  const commaIdx = dataUrl.indexOf(',');
-  const outBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
-  if (!outBase64) return null;
+  let canvas: HTMLCanvasElement | null = null;
+  let tCanvas: HTMLCanvasElement | null = null;
+  try {
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, width, height);
+    const keepPng = safeMime === 'image/png' && fileSize < 200_000;
+    const outMime = keepPng ? 'image/png' : 'image/jpeg';
+    const dataUrl = canvas.toDataURL(outMime, keepPng ? undefined : quality);
+    const commaIdx = dataUrl.indexOf(',');
+    const outBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+    if (!outBase64) return null;
 
-  let previewUrl = dataUrl;
-  if (Math.max(width, height) > 480 && outBase64.length > 70_000) {
-    const tScale = 480 / Math.max(width, height);
-    const tCanvas = document.createElement('canvas');
-    tCanvas.width = Math.max(1, Math.round(width * tScale));
-    tCanvas.height = Math.max(1, Math.round(height * tScale));
-    const tCtx = tCanvas.getContext('2d');
-    if (tCtx) {
-      tCtx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
-      previewUrl = tCanvas.toDataURL('image/jpeg', 0.66);
+    let previewUrl = dataUrl;
+    if (Math.max(width, height) > thumbMaxDim && outBase64.length > 50_000) {
+      const tScale = thumbMaxDim / Math.max(width, height);
+      tCanvas = document.createElement('canvas');
+      tCanvas.width = Math.max(1, Math.round(width * tScale));
+      tCanvas.height = Math.max(1, Math.round(height * tScale));
+      const tCtx = tCanvas.getContext('2d');
+      if (tCtx) {
+        tCtx.drawImage(canvas, 0, 0, tCanvas.width, tCanvas.height);
+        previewUrl = tCanvas.toDataURL('image/jpeg', 0.6);
+      }
     }
+    return { base64: outBase64, mimeType: outMime, previewUrl };
+  } catch {
+    return null;
+  } finally {
+    releaseCanvas(tCanvas);
+    releaseCanvas(canvas);
   }
-  return { base64: outBase64, mimeType: outMime, previewUrl };
 }
 
 /**
- * Downscales and compresses photos client-side (<=1280px, JPEG 0.78) AND generates
- * a lightweight preview thumbnail in a single decode pass.
- * Prefers hardware off-main-thread createImageBitmap() when available.
+ * Downscales and compresses photos client-side using minimal peak RAM:
+ * - Reads image header dimensions (<1 ms) so createImageBitmap() decodes directly at target size.
+ * - Immediately closes ImageBitmap and zeroes Canvas backing stores to free Android/mobile GPU RAM.
+ * - Uses adaptive limits (<=1024px on mobile/low-memory devices, <=1280px on desktop).
  */
 async function compressImageAndThumb(
   file: File,
   safeMime: string
 ): Promise<{ base64: string; mimeType: string; previewUrl: string }> {
+  const lowMem = isLowMemoryOrMobileDevice();
+  const maxDim = lowMem ? MAX_IMAGE_DIM_MOBILE : MAX_IMAGE_DIM_DESKTOP;
+  const quality = lowMem ? 0.72 : 0.78;
+  const thumbMaxDim = lowMem ? 320 : 480;
   const heic = isHeicFile(file.type, file.name);
   const needsConvert =
     heic ||
-    file.size > 180 * 1024 ||
+    file.size > 160 * 1024 ||
     !/^image\/(jpeg|png|webp|gif)$/i.test(file.type || '');
 
   if (!needsConvert || typeof document === 'undefined') {
@@ -235,26 +357,48 @@ async function compressImageAndThumb(
     return { base64: rawBase64, mimeType: safeMime, previewUrl };
   }
 
-  // Fast path: off-main-thread decode with createImageBitmap
+  // Fast, low-RAM path: decode directly at target size with createImageBitmap
   if (typeof createImageBitmap === 'function' && !heic) {
-    try {
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(
-        () => createImageBitmap(file)
-      );
+    const dims = await readImageDimensions(file);
+    const bitmapAttempts: Array<{ dim: number; q: number }> = [
+      { dim: maxDim, q: quality },
+      { dim: 768, q: 0.62 },
+    ];
+    for (const attempt of bitmapAttempts) {
+      let bitmap: ImageBitmap | null = null;
       try {
+        const opts: ImageBitmapOptions = { imageOrientation: 'from-image' };
+        if (dims && Math.max(dims.width, dims.height) > attempt.dim) {
+          const scale = attempt.dim / Math.max(dims.width, dims.height);
+          opts.resizeWidth = Math.max(1, Math.round(dims.width * scale));
+          opts.resizeHeight = Math.max(1, Math.round(dims.height * scale));
+          opts.resizeQuality = 'medium';
+        }
+        bitmap = await createImageBitmap(file, opts).catch(() =>
+          createImageBitmap(file)
+        );
         const result = drawBitmapOrImageToOutput(
           bitmap,
           bitmap.width,
           bitmap.height,
           safeMime,
-          file.size
+          file.size,
+          attempt.dim,
+          attempt.q,
+          thumbMaxDim
         );
         if (result) return result;
+      } catch {
+        // Retry with smaller dimensions or fall through to HTMLImageElement
       } finally {
-        bitmap.close();
+        if (bitmap) {
+          try {
+            bitmap.close();
+          } catch {
+            // Ignore close error
+          }
+        }
       }
-    } catch {
-      // Fall through to HTMLImageElement path
     }
   }
 
@@ -270,10 +414,22 @@ async function compressImageAndThumb(
       resolve(res);
     };
     const fallbackToRaw = async () => {
+      // Never double-decode very large raw images into base64 on mobile (causes OS out-of-memory kill)
+      if (file.size > 2_500_000) {
+        fail(
+          new Error(
+            `Mémoire insuffisante sur votre appareil pour traiter "${file.name}". Essayez d'importer une seule photo à la fois ou de réduire sa résolution.`
+          )
+        );
+        return;
+      }
       try {
         const rawBase64 = await fileToBase64(file);
-        const previewUrl = await buildImageThumbnail(rawBase64, safeMime);
-        finish({ base64: rawBase64, mimeType: safeMime, previewUrl });
+        finish({
+          base64: rawBase64,
+          mimeType: safeMime,
+          previewUrl: `data:${safeMime};base64,${rawBase64}`,
+        });
       } catch (err) {
         fail(err instanceof Error ? err : new Error(`Impossible de lire "${file.name}".`));
       }
@@ -299,13 +455,27 @@ async function compressImageAndThumb(
 
     img.onload = () => {
       try {
-        const res = drawBitmapOrImageToOutput(
-          img,
-          img.naturalWidth,
-          img.naturalHeight,
-          safeMime,
-          file.size
-        );
+        const res =
+          drawBitmapOrImageToOutput(
+            img,
+            img.naturalWidth,
+            img.naturalHeight,
+            safeMime,
+            file.size,
+            maxDim,
+            quality,
+            thumbMaxDim
+          ) ||
+          drawBitmapOrImageToOutput(
+            img,
+            img.naturalWidth,
+            img.naturalHeight,
+            safeMime,
+            file.size,
+            768,
+            0.62,
+            280
+          );
         if (!res) {
           void fallbackToRaw();
           return;
@@ -352,23 +522,26 @@ async function buildImageThumbnail(base64: string, mimeType: string): Promise<st
     };
     const timer = window.setTimeout(() => finish(fullDataUrl), 4000);
     img.onload = () => {
+      let canvas: HTMLCanvasElement | null = null;
       try {
-        const maxSide = 480;
+        const maxSide = isLowMemoryOrMobileDevice() ? 320 : 480;
         const scale = Math.min(
           1,
           maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
         );
         const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
         const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
-        const canvas = document.createElement('canvas');
+        canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) return finish(fullDataUrl);
         ctx.drawImage(img, 0, 0, width, height);
-        finish(canvas.toDataURL('image/jpeg', 0.68));
+        finish(canvas.toDataURL('image/jpeg', 0.64));
       } catch {
         finish(fullDataUrl);
+      } finally {
+        releaseCanvas(canvas);
       }
     };
     img.onerror = () => finish(fullDataUrl);
