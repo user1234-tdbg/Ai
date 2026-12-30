@@ -173,7 +173,7 @@ export default function App() {
 
   // Sync user-selected accent color, language, and code expansion globally via HTML attributes
   useEffect(() => {
-    document.documentElement.dataset.accent = profile.accentColor || 'default';
+    document.documentElement.dataset.accent = profile.accentColor || 'blue';
   }, [profile.accentColor]);
 
   useEffect(() => {

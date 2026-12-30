@@ -607,7 +607,7 @@ export function SettingsModal({
                 <div>
                   <p className="font-medium">{ts.accent}</p>
                   <p className="text-[11px] text-[#8E8E8E]">
-                    {ts.active} : {t.accents[profile.accentColor || 'default']}
+                    {ts.active} : {t.accents[profile.accentColor || 'blue']}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -617,13 +617,13 @@ export function SettingsModal({
                       type="button"
                       title={t.accents[a.id]}
                       aria-label={`${ts.accent} : ${t.accents[a.id]}`}
-                      aria-pressed={(profile.accentColor || 'default') === a.id}
+                      aria-pressed={(profile.accentColor || 'blue') === a.id}
                       onClick={() => {
                         onUpdateProfile({ accentColor: a.id });
                         flashSaved();
                       }}
                       className={`flex h-7 w-7 items-center justify-center rounded-full border transition-all ${
-                        (profile.accentColor || 'default') === a.id
+                        (profile.accentColor || 'blue') === a.id
                           ? 'scale-105 border-[var(--tdbg-accent)] ring-2 ring-[var(--tdbg-accent-soft)]'
                           : 'border-black/10 hover:scale-105 dark:border-white/15'
                       }`}

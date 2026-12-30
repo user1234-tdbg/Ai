@@ -31,7 +31,7 @@ export function getDefaultProfile(): UserProfile {
     spokenLanguage: 'auto',
     theme: resolveSystemTheme(),
     themeMode: 'system',
-    accentColor: 'default',
+    accentColor: 'blue',
     voiceName: 'Zephyr',
     voiceWebSearch: true,
     voiceCaptions: false,
@@ -97,6 +97,12 @@ export function loadProfile(): UserProfile {
       merged.themeMode = 'system';
       merged.theme = resolveSystemTheme();
       localStorage.setItem(systemThemeMigrationKey, '1');
+      migrated = true;
+    }
+    const blueAccentMigrationKey = 'tdbg_accent_blue_default_v1';
+    if (!localStorage.getItem(blueAccentMigrationKey)) {
+      merged.accentColor = 'blue';
+      localStorage.setItem(blueAccentMigrationKey, '1');
       migrated = true;
     }
     if (migrated) {

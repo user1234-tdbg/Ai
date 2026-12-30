@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr">
+<html lang="fr" data-accent="blue">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -12,18 +12,20 @@
       (function () {
         try {
           var mode = 'system';
-          var migrated = localStorage.getItem('tdbg_theme_system_default_v1');
-          if (migrated) {
-            var raw = localStorage.getItem('tdbg_ai_profile_v1');
-            if (raw) {
-              var parsed = JSON.parse(raw);
-              if (parsed && (parsed.themeMode === 'system' || parsed.themeMode === 'light' || parsed.themeMode === 'dark')) {
-                mode = parsed.themeMode;
-              }
-            }
+          var accent = 'blue';
+          var themeMigrated = localStorage.getItem('tdbg_theme_system_default_v1');
+          var accentMigrated = localStorage.getItem('tdbg_accent_blue_default_v1');
+          var raw = localStorage.getItem('tdbg_ai_profile_v1');
+          var parsed = raw ? JSON.parse(raw) : null;
+          if (themeMigrated && parsed && (parsed.themeMode === 'system' || parsed.themeMode === 'light' || parsed.themeMode === 'dark')) {
+            mode = parsed.themeMode;
+          }
+          if (accentMigrated && parsed && (parsed.accentColor === 'default' || parsed.accentColor === 'emerald' || parsed.accentColor === 'blue' || parsed.accentColor === 'purple' || parsed.accentColor === 'slate')) {
+            accent = parsed.accentColor;
           }
           var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
           document.documentElement.classList.toggle('dark', isDark);
+          document.documentElement.dataset.accent = accent;
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', isDark ? '#212121' : '#FFFFFF');
         } catch (e) {}
