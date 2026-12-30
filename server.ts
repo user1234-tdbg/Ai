@@ -29,7 +29,7 @@ async function startServer() {
       app.use(
         express.static(distPath, {
           setHeaders: (res, filePath) => {
-            if (/(?:index\.html|sw\.js|registerSW\.js|manifest\.webmanifest)$/i.test(filePath)) {
+            if (/(?:index\.html|sw\.js|registerSW\.js|manifest\.webmanifest|version\.json)$/i.test(filePath)) {
               res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
             }
           },

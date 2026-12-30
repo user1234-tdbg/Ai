@@ -6,7 +6,12 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const appBuildVersion = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appBuildVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -59,15 +64,20 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,ico,png,jpg,svg,woff,woff2,ttf}'],
+          globIgnores: ['**/version.json'],
           // Fetch fresh HTML network-first on every load so updates appear immediately
           navigateFallback: null,
           runtimeCaching: [
+            {
+              urlPattern: ({url}) => url.pathname === '/version.json',
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: ({request}) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'pages-cache',
-                networkTimeoutSeconds: 3,
+                networkTimeoutSeconds: 8,
                 expiration: { maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 },
                 cacheableResponse: { statuses: [0, 200] },
               },
@@ -116,6 +126,17 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+          // Emit build version manifest for instant automatic updates on open clients
+          if (fs.existsSync(distDir)) {
+            fs.writeFileSync(
+              path.join(distDir, 'version.json'),
+              JSON.stringify({
+                version: appBuildVersion,
+                builtAt: new Date().toISOString(),
+              }),
+              'utf8'
+            );
           }
         },
       },

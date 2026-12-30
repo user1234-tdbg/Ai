@@ -1,8 +1,8 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { registerSW } from 'virtual:pwa-register';
 import { SpeedInsights } from '@vercel/speed-insights/react';
 import App from './App.tsx';
+import { initAutoUpdate } from './lib/autoUpdate.ts';
 import './index.css';
 
 class RootErrorBoundary extends React.Component<
@@ -38,52 +38,8 @@ class RootErrorBoundary extends React.Component<
   }
 }
 
-// Guarantee users always see the latest version immediately with zero stale Service Worker cache
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  if (import.meta.env.DEV) {
-    // In preview/dev, unregister any stale SW and clear leftover Workbox caches immediately
-    void navigator.serviceWorker
-      .getRegistrations()
-      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
-      .catch(() => {});
-    if ('caches' in window) {
-      void caches
-        .keys()
-        .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-        .catch(() => {});
-    }
-  } else {
-    const hadController = Boolean(navigator.serviceWorker.controller);
-    let reloadedForUpdate = false;
-
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || reloadedForUpdate) return;
-      reloadedForUpdate = true;
-      window.location.reload();
-    });
-
-    const checkForUpdates = (registration?: ServiceWorkerRegistration) => {
-      if (!registration || !navigator.onLine) return;
-      void registration.update().catch(() => {});
-    };
-
-    registerSW({
-      immediate: true,
-      onRegisteredSW(_swUrl, registration) {
-        if (!registration) return;
-        checkForUpdates(registration);
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') {
-            checkForUpdates(registration);
-          }
-        });
-        window.addEventListener('focus', () => checkForUpdates(registration));
-        window.addEventListener('online', () => checkForUpdates(registration));
-        window.setInterval(() => checkForUpdates(registration), 60 * 1000);
-      },
-    });
-  }
-}
+// Guarantee users always open on and automatically switch to the latest deployed version
+initAutoUpdate();
 
 // Lock pinch/wheel/keyboard zoom on desktop and mobile like ChatGPT (normal scrolling stays untouched)
 if (typeof window !== 'undefined') {

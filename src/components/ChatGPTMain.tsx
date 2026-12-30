@@ -37,7 +37,6 @@ import {
   X,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
-import { getBestImageSrc } from '../lib/attachmentCache.ts';
 import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import { imageUrlToPngBase64 } from '../lib/imageGallery.ts';
@@ -80,7 +79,6 @@ import {
   attachmentToViewerItem,
   type ViewerItem,
 } from './AttachmentViewerModal.tsx';
-import { InlineZoomableImage } from './InlineZoomableImage.tsx';
 import { ShareChatModal } from './ShareChatModal.tsx';
 import { LiveVoiceModal } from './LiveVoiceModal.tsx';
 import {
@@ -357,32 +355,39 @@ const ChatMessageList = memo(function ChatMessageList({
                   <>
                     {msg.attachments && msg.attachments.length > 0 && (() => {
                       const allAtts = msg.attachments;
-                      const imageAtts = allAtts.filter((att) => att.kind === 'image' && att.previewUrl);
+                      const imageEntries = allAtts
+                        .map((att, idx) => ({ att, idx }))
+                        .filter(({ att }) => att.kind === 'image' && att.previewUrl);
+                      const imageViewerItems = imageEntries.map(({ att }) => attachmentToViewerItem(att));
                       const fileAtts = allAtts.filter((att) => !(att.kind === 'image' && att.previewUrl));
                       const fileViewerItems = fileAtts.map((a) => attachmentToViewerItem(a));
                       return (
-                        <div className="mb-2 flex w-full flex-col items-end gap-2">
-                          {imageAtts.length > 0 && (
+                        <div className="mb-2 flex flex-col items-end gap-2">
+                          {imageEntries.length > 0 && (
                             <div
-                              className={
-                                imageAtts.length === 1
-                                  ? 'flex w-full max-w-[540px] justify-end'
-                                  : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
-                              }
+                              className={`grid gap-2 ${
+                                imageEntries.length === 1
+                                  ? 'grid-cols-1 max-w-[280px]'
+                                  : 'grid-cols-2 max-w-[360px]'
+                              }`}
                             >
-                              {imageAtts.map((att) => (
-                                <InlineZoomableImage
+                              {imageEntries.map(({ att }, imgIdx) => (
+                                <button
                                   key={att.id}
-                                  src={getBestImageSrc(att) || att.previewUrl!}
-                                  alt={att.name}
-                                  attachment={att}
-                                  compact={imageAtts.length > 1}
-                                  frameClassName={
-                                    imageAtts.length === 1
-                                      ? 'w-full max-w-[280px] max-h-[280px] min-h-[120px]'
-                                      : undefined
-                                  }
-                                />
+                                  type="button"
+                                  onClick={() => onOpenAttachments(imageViewerItems, imgIdx)}
+                                  className="group/img relative cursor-zoom-in overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm transition-transform hover:scale-[1.01] dark:border-white/10"
+                                  aria-label={`Ouvrir en plein écran et zoomer ${att.name}`}
+                                  title="Cliquer pour ouvrir en plein écran et zoomer"
+                                >
+                                  <img
+                                    src={att.previewUrl}
+                                    alt={att.name}
+                                    className={`w-full object-cover ${
+                                      imageEntries.length === 1 ? 'max-h-[280px] min-h-[120px]' : 'aspect-square'
+                                    }`}
+                                  />
+                                </button>
                               ))}
                             </div>
                           )}

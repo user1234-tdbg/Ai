@@ -24,7 +24,6 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
-import { getBestImageSrc } from '../lib/attachmentCache.ts';
 import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { compressImageForStorage, imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
@@ -47,7 +46,6 @@ import {
   attachmentToViewerItem,
   type ViewerItem,
 } from './AttachmentViewerModal.tsx';
-import { InlineZoomableImage } from './InlineZoomableImage.tsx';
 import { FormulaText, MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 
@@ -1092,23 +1090,29 @@ export const GauthFusionView = memo(function GauthFusionView({
                         const solvedImages = solvedAttachments.filter((a) => a.kind === 'image' && a.previewUrl);
                         const solvedFiles = solvedAttachments.filter((a) => !(a.kind === 'image' && a.previewUrl));
                         return (
-                          <div className="mb-2 flex w-full flex-col gap-2">
+                          <div className="flex shrink-0 flex-col gap-1.5">
                             {solvedImages.length > 0 && (
-                              <div
-                                className={
-                                  solvedImages.length === 1
-                                    ? 'w-full max-w-[320px]'
-                                    : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
-                                }
-                              >
+                              <div className={`flex flex-wrap gap-1.5 ${solvedImages.length > 4 ? 'max-w-[168px]' : 'max-w-[152px]'}`}>
                                 {solvedImages.map((att, i) => (
-                                  <InlineZoomableImage
+                                  <button
                                     key={att.id || i}
-                                    src={getBestImageSrc(att) || att.previewUrl!}
-                                    alt={att.name}
-                                    attachment={att}
-                                    compact={solvedImages.length > 1}
-                                  />
+                                    type="button"
+                                    onClick={() =>
+                                      setViewerState({
+                                        items: solvedImages.map((a) => attachmentToViewerItem(a)),
+                                        index: i,
+                                      })
+                                    }
+                                    className={`${solvedImages.length > 4 ? 'h-12 w-12' : 'h-14 w-14'} cursor-zoom-in overflow-hidden rounded-xl border border-black/10 transition-transform hover:scale-[1.03] dark:border-white/10`}
+                                    aria-label={`Ouvrir en plein écran et zoomer ${att.name}`}
+                                    title="Cliquer pour ouvrir en plein écran et zoomer"
+                                  >
+                                    <img
+                                      src={att.previewUrl}
+                                      alt={att.name}
+                                      className="h-full w-full object-cover"
+                                    />
+                                  </button>
                                 ))}
                               </div>
                             )}
@@ -1124,7 +1128,7 @@ export const GauthFusionView = memo(function GauthFusionView({
                                         index: i,
                                       })
                                     }
-                                    className="inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] hover:border-black/25 dark:border-white/10 dark:bg-[#303030] dark:text-[#ECECEC] dark:hover:border-white/25"
+                                    className="inline-flex max-w-[150px] cursor-pointer items-center gap-1.5 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] hover:border-black/25 dark:border-white/10 dark:bg-[#303030] dark:text-[#ECECEC] dark:hover:border-white/25"
                                     aria-label={`Lire ${att.name}`}
                                     title="Cliquer pour ouvrir et lire"
                                   >
@@ -1348,48 +1352,46 @@ export const GauthFusionView = memo(function GauthFusionView({
                                   const msgImages = m.attachments.filter((a) => a.previewUrl);
                                   const msgFiles = m.attachments.filter((a) => !a.previewUrl);
                                   return (
-                                    <div className="mb-2.5 flex flex-col gap-2">
-                                      {msgImages.length > 0 && (
-                                        <div
-                                          className={
-                                            msgImages.length === 1
-                                              ? 'w-full max-w-[320px]'
-                                              : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
+                                    <div className="mb-2.5 flex flex-wrap gap-2">
+                                      {msgImages.map((att, imgIdx) => (
+                                        <button
+                                          key={att.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setViewerState({
+                                              items: msgImages.map((a) => attachmentToViewerItem(a)),
+                                              index: imgIdx,
+                                            })
                                           }
+                                          className="h-16 w-16 cursor-zoom-in overflow-hidden rounded-xl border border-black/10 transition-transform hover:scale-[1.03] dark:border-white/10"
+                                          aria-label={`Ouvrir en plein écran et zoomer ${att.name}`}
+                                          title="Cliquer pour ouvrir en plein écran et zoomer"
                                         >
-                                          {msgImages.map((att) => (
-                                            <InlineZoomableImage
-                                              key={att.id}
-                                              src={getBestImageSrc(att) || att.previewUrl!}
-                                              alt={att.name}
-                                              attachment={att}
-                                              compact={msgImages.length > 1}
-                                            />
-                                          ))}
-                                        </div>
-                                      )}
-                                      {msgFiles.length > 0 && (
-                                        <div className="flex flex-wrap gap-2">
-                                          {msgFiles.map((att, fileIdx) => (
-                                            <button
-                                              key={att.id}
-                                              type="button"
-                                              onClick={() =>
-                                                setViewerState({
-                                                  items: msgFiles.map((a) => attachmentToViewerItem(a)),
-                                                  index: fileIdx,
-                                                })
-                                              }
-                                              className="inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] hover:border-black/25 hover:bg-white dark:border-white/10 dark:bg-[#222] dark:text-[#DDD] dark:hover:border-white/25 dark:hover:bg-[#2C2C2C]"
-                                              aria-label={`Lire ${att.name}`}
-                                              title="Cliquer pour ouvrir et lire"
-                                            >
-                                              <FileText className="h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
-                                              <span className="truncate">{att.name}</span>
-                                            </button>
-                                          ))}
-                                        </div>
-                                      )}
+                                          <img
+                                            src={att.previewUrl}
+                                            alt={att.name}
+                                            className="h-full w-full object-cover"
+                                          />
+                                        </button>
+                                      ))}
+                                      {msgFiles.map((att, fileIdx) => (
+                                        <button
+                                          key={att.id}
+                                          type="button"
+                                          onClick={() =>
+                                            setViewerState({
+                                              items: msgFiles.map((a) => attachmentToViewerItem(a)),
+                                              index: fileIdx,
+                                            })
+                                          }
+                                          className="inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] hover:border-black/25 hover:bg-white dark:border-white/10 dark:bg-[#222] dark:text-[#DDD] dark:hover:border-white/25 dark:hover:bg-[#2C2C2C]"
+                                          aria-label={`Lire ${att.name}`}
+                                          title="Cliquer pour ouvrir et lire"
+                                        >
+                                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
+                                          <span className="truncate">{att.name}</span>
+                                        </button>
+                                      ))}
                                     </div>
                                   );
                                 })()}

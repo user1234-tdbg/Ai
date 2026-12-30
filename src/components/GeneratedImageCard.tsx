@@ -12,7 +12,6 @@ import {
   Sparkles,
   ThumbsDown,
   ThumbsUp,
-  X,
 } from 'lucide-react';
 import {
   copyImageToClipboard,
@@ -20,6 +19,7 @@ import {
   saveImageToGallery,
   shareImageFile,
 } from '../lib/imageGallery.ts';
+import { AttachmentViewerModal } from './AttachmentViewerModal.tsx';
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 
 function repairClientSvg(rawSvg: string): string {
@@ -494,81 +494,54 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
         )}
       </div>
 
-      {/* Fullscreen Lightbox */}
+      {/* Fullscreen Zoomable Lightbox */}
       {lightboxOpen && (
-        <div
-          className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/92 p-4"
-          onClick={() => setLightboxOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Aperçu plein écran de l’image"
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxOpen(false)}
-            aria-label="Fermer l’aperçu"
-            className="absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-          >
-            <X className="h-5 w-5" />
-          </button>
-
-          <img
-            src={renderableSrc}
-            alt={alt}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[78vh] max-w-full rounded-xl object-contain shadow-2xl"
-          />
-
-          <div
-            className="mt-4 flex flex-wrap items-center justify-center gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={handleSaveGallery}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-[#0D0D0D] hover:opacity-90 disabled:opacity-60"
-            >
-              {doneAction === 'saved' ? (
-                <Check className="h-4 w-4 text-[#0D0D0D]" />
-              ) : (
-                <ImageDown className="h-4 w-4" />
-              )}
-              {doneAction === 'saved' ? 'Enregistrée' : 'Galerie'}
-            </button>
-            <button
-              type="button"
-              onClick={handleDownload}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25 disabled:opacity-60"
-            >
-              <Download className="h-4 w-4" />
-              Télécharger
-            </button>
-            <button
-              type="button"
-              onClick={handleCopy}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25 disabled:opacity-60"
-            >
-              {doneAction === 'copied' ? (
-                <Check className="h-4 w-4 text-white" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-              Copier
-            </button>
-            <button
-              type="button"
-              onClick={handleShare}
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25 disabled:opacity-60"
-            >
-              <Share2 className="h-4 w-4" />
-              Partager
-            </button>
-          </div>
-        </div>
+        <AttachmentViewerModal
+          items={[
+            {
+              id: `gen_${fileBaseName}`,
+              name: alt || `${fileBaseName}.png`,
+              mimeType: 'image/png',
+              kind: 'image',
+              src: renderableSrc,
+              summary: label,
+              onShareOverride: handleShare,
+              onDownloadOverride: handleDownload,
+              extraActions: (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSaveGallery}
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/25 disabled:opacity-60 sm:text-sm"
+                  >
+                    {doneAction === 'saved' ? (
+                      <Check className="h-4 w-4 text-white" />
+                    ) : (
+                      <ImageDown className="h-4 w-4" />
+                    )}
+                    {doneAction === 'saved' ? 'Enregistrée' : 'Galerie'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopy}
+                    disabled={busyAction !== null}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3.5 py-2 text-xs font-medium text-white hover:bg-white/25 disabled:opacity-60 sm:text-sm"
+                  >
+                    {doneAction === 'copied' ? (
+                      <Check className="h-4 w-4 text-white" />
+                    ) : (
+                      <Copy className="h-4 w-4" />
+                    )}
+                    Copier
+                  </button>
+                </>
+              ),
+            },
+          ]}
+          initialIndex={0}
+          onClose={() => setLightboxOpen(false)}
+        />
       )}
     </>
   );
