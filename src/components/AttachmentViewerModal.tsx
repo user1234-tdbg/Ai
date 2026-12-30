@@ -8,6 +8,7 @@ import {
   type ReactNode,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronLeft,
@@ -489,10 +490,13 @@ export function AttachmentViewerModal({
 
   const sizeLabel = formatSize(item.size);
   const canOpenDirectLink = Boolean(blobUrl && /^blob:|^https?:|^data:application\/pdf/i.test(blobUrl));
+  const isSvgImage = Boolean(
+    isImage && (item.mimeType === 'image/svg+xml' || blobUrl?.startsWith('data:image/svg+xml'))
+  );
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[95] flex flex-col bg-black/95 text-white select-none"
+      className="fixed inset-0 z-[120] flex h-dvh w-screen flex-col bg-black/96 text-white select-none"
       role="dialog"
       aria-modal="true"
       aria-label={`Aperçu : ${item.name}`}
@@ -660,7 +664,11 @@ export function AttachmentViewerModal({
               transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom}) rotate(${rotation}deg)`,
               transition: isDragging || pinchStartRef.current ? 'none' : 'transform 160ms ease-out',
             }}
-            className="max-h-full max-w-full rounded-lg object-contain will-change-transform"
+            className={`${
+              isSvgImage
+                ? 'h-[86%] w-[94%] max-w-5xl'
+                : 'max-h-[96%] max-w-[96%]'
+            } rounded-lg object-contain will-change-transform`}
           />
         )}
 
@@ -926,4 +934,9 @@ export function AttachmentViewerModal({
       </footer>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

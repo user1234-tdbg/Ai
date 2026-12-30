@@ -501,7 +501,9 @@ export const GeneratedImageCard = memo(function GeneratedImageCard({
             {
               id: `gen_${fileBaseName}`,
               name: alt || `${fileBaseName}.png`,
-              mimeType: 'image/png',
+              mimeType: /^data:image\/svg\+xml/i.test(renderableSrc)
+                ? 'image/svg+xml'
+                : 'image/png',
               kind: 'image',
               src: renderableSrc,
               summary: label,
