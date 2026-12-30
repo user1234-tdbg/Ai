@@ -24,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
+import { getBestImageSrc } from '../lib/attachmentCache.ts';
 import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { compressImageForStorage, imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import { cleanImagePrompt, isImageGenerationPrompt } from '../lib/imageIntent.ts';
@@ -41,6 +42,12 @@ import type {
 import type { ActiveChatMode } from './ChatGPTSidebar.tsx';
 import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
 import { GeneratedImageCard, TdbgImageSkeleton } from './GeneratedImageCard.tsx';
+import {
+  AttachmentViewerModal,
+  attachmentToViewerItem,
+  type ViewerItem,
+} from './AttachmentViewerModal.tsx';
+import { InlineZoomableImage } from './InlineZoomableImage.tsx';
 import { FormulaText, MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 
@@ -132,7 +139,8 @@ export const GauthFusionView = memo(function GauthFusionView({
   const [solution, setSolution] = useState('');
   const [followUpStream, setFollowUpStream] = useState<string | null>(null);
   const [solvedPrompt, setSolvedPrompt] = useState('');
-  const [solvedImagePreviews, setSolvedImagePreviews] = useState<string[]>([]);
+  const [solvedAttachments, setSolvedAttachments] = useState<Omit<Attachment, 'dataBase64'>[]>([]);
+  const [viewerState, setViewerState] = useState<{ items: ViewerItem[]; index: number } | null>(null);
   const [followUp, setFollowUp] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [convId, setConvId] = useState<string | null>(null);
@@ -242,7 +250,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       setSolvedPrompt(firstUser?.content || '');
       setSolution(firstAst?.content || '');
       if (switched) {
-        setSolvedImagePreviews([]);
+        setSolvedAttachments(firstUser?.attachments || []);
         setFollowUpStream(null);
         setSolveError(null);
       }
@@ -253,7 +261,7 @@ export const GauthFusionView = memo(function GauthFusionView({
       setSolvedPrompt('');
       setSolution('');
       setFollowUpStream(null);
-      setSolvedImagePreviews([]);
+      setSolvedAttachments([]);
     }
   }, [conversation?.id, conversation?.isFusion, conversation?.messages, solving]);
 
@@ -410,9 +418,7 @@ export const GauthFusionView = memo(function GauthFusionView({
 
     if (!isFollowUp) {
       setSolvedPrompt(userContent);
-      setSolvedImagePreviews(
-        attsToSend.filter((a) => a.previewUrl).map((a) => a.previewUrl!)
-      );
+      setSolvedAttachments(attsToSend.map(({ dataBase64: _d, ...rest }) => rest));
       setSolution('');
       setFollowUpStream(null);
       setPrompt('');
@@ -605,7 +611,7 @@ export const GauthFusionView = memo(function GauthFusionView({
     setSolution('');
     setFollowUpStream(null);
     setSolvedPrompt('');
-    setSolvedImagePreviews([]);
+    setSolvedAttachments([]);
     setMessages([]);
     setConvId(null);
     setAttachments([]);
@@ -904,19 +910,34 @@ export const GauthFusionView = memo(function GauthFusionView({
                           ) : (
                             <div
                               key={att.id}
-                              className="flex max-w-[240px] items-center gap-2.5 rounded-2xl border border-black/10 bg-white px-3 py-2 dark:border-white/10 dark:bg-[#303030]"
+                              className="flex max-w-[240px] items-center gap-1 rounded-2xl border border-black/10 bg-white py-1.5 pl-2 pr-1.5 transition-colors hover:border-black/25 dark:border-white/10 dark:bg-[#303030] dark:hover:border-white/25"
                             >
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
-                                <BookOpen className="h-4 w-4" />
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-medium text-[#0D0D0D] dark:text-white">
-                                  {att.name}
-                                </p>
-                                {att.summary && (
-                                  <p className="truncate text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
-                                )}
-                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const fileOnly = attachments.filter((a) => !a.previewUrl);
+                                  const fIdx = Math.max(0, fileOnly.findIndex((x) => x.id === att.id));
+                                  setViewerState({
+                                    items: fileOnly.map((a) => attachmentToViewerItem(a)),
+                                    index: fIdx,
+                                  });
+                                }}
+                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                                aria-label={`Lire ${att.name}`}
+                                title="Cliquer pour ouvrir et lire"
+                              >
+                                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
+                                  <BookOpen className="h-4 w-4" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-xs font-medium text-[#0D0D0D] dark:text-white">
+                                    {att.name}
+                                  </p>
+                                  {att.summary && (
+                                    <p className="truncate text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
+                                  )}
+                                </div>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
@@ -1067,18 +1088,55 @@ export const GauthFusionView = memo(function GauthFusionView({
                 <div className="rounded-2xl border border-black/10 bg-[#F9F9F9] p-4 dark:border-white/10 dark:bg-[#262626]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-1 items-start gap-3">
-                      {solvedImagePreviews.length > 0 && (
-                        <div className={`flex shrink-0 flex-wrap gap-1.5 ${solvedImagePreviews.length > 4 ? 'max-w-[168px]' : 'max-w-[140px]'}`}>
-                          {solvedImagePreviews.map((src, i) => (
-                            <img
-                              key={i}
-                              src={src}
-                              alt={`Exercice ${i + 1}`}
-                              className={`${solvedImagePreviews.length > 4 ? 'h-12 w-12' : 'h-14 w-14'} rounded-xl object-cover border border-black/10 dark:border-white/10`}
-                            />
-                          ))}
-                        </div>
-                      )}
+                      {solvedAttachments.length > 0 && (() => {
+                        const solvedImages = solvedAttachments.filter((a) => a.kind === 'image' && a.previewUrl);
+                        const solvedFiles = solvedAttachments.filter((a) => !(a.kind === 'image' && a.previewUrl));
+                        return (
+                          <div className="mb-2 flex w-full flex-col gap-2">
+                            {solvedImages.length > 0 && (
+                              <div
+                                className={
+                                  solvedImages.length === 1
+                                    ? 'w-full max-w-[320px]'
+                                    : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
+                                }
+                              >
+                                {solvedImages.map((att, i) => (
+                                  <InlineZoomableImage
+                                    key={att.id || i}
+                                    src={getBestImageSrc(att) || att.previewUrl!}
+                                    alt={att.name}
+                                    attachment={att}
+                                    compact={solvedImages.length > 1}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                            {solvedFiles.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5">
+                                {solvedFiles.map((att, i) => (
+                                  <button
+                                    key={att.id || i}
+                                    type="button"
+                                    onClick={() =>
+                                      setViewerState({
+                                        items: solvedFiles.map((a) => attachmentToViewerItem(a)),
+                                        index: i,
+                                      })
+                                    }
+                                    className="inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-xl border border-black/10 bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#0D0D0D] hover:border-black/25 dark:border-white/10 dark:bg-[#303030] dark:text-[#ECECEC] dark:hover:border-white/25"
+                                    aria-label={`Lire ${att.name}`}
+                                    title="Cliquer pour ouvrir et lire"
+                                  >
+                                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate">{att.name}</span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       <div className="min-w-0 flex-1">
                         <p className="text-[11.5px] font-medium uppercase tracking-wide text-[#8E8E8E]">
                           {subject} · {level}
@@ -1286,28 +1344,55 @@ export const GauthFusionView = memo(function GauthFusionView({
                           ) : (
                             <>
                               <div className="rounded-2xl bg-[#F4F4F4] p-4 text-[14.5px] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
-                                {m.attachments && m.attachments.length > 0 && (
-                                  <div className="mb-2.5 flex flex-wrap gap-2">
-                                    {m.attachments.map((att) =>
-                                      att.previewUrl ? (
-                                        <img
-                                          key={att.id}
-                                          src={att.previewUrl}
-                                          alt={att.name}
-                                          className="h-16 w-16 rounded-xl border border-black/10 object-cover dark:border-white/10"
-                                        />
-                                      ) : (
-                                        <span
-                                          key={att.id}
-                                          className="inline-flex max-w-[200px] items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] dark:border-white/10 dark:bg-[#222] dark:text-[#DDD]"
+                                {m.attachments && m.attachments.length > 0 && (() => {
+                                  const msgImages = m.attachments.filter((a) => a.previewUrl);
+                                  const msgFiles = m.attachments.filter((a) => !a.previewUrl);
+                                  return (
+                                    <div className="mb-2.5 flex flex-col gap-2">
+                                      {msgImages.length > 0 && (
+                                        <div
+                                          className={
+                                            msgImages.length === 1
+                                              ? 'w-full max-w-[320px]'
+                                              : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
+                                          }
                                         >
-                                          <FileText className="h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
-                                          <span className="truncate">{att.name}</span>
-                                        </span>
-                                      )
-                                    )}
-                                  </div>
-                                )}
+                                          {msgImages.map((att) => (
+                                            <InlineZoomableImage
+                                              key={att.id}
+                                              src={getBestImageSrc(att) || att.previewUrl!}
+                                              alt={att.name}
+                                              attachment={att}
+                                              compact={msgImages.length > 1}
+                                            />
+                                          ))}
+                                        </div>
+                                      )}
+                                      {msgFiles.length > 0 && (
+                                        <div className="flex flex-wrap gap-2">
+                                          {msgFiles.map((att, fileIdx) => (
+                                            <button
+                                              key={att.id}
+                                              type="button"
+                                              onClick={() =>
+                                                setViewerState({
+                                                  items: msgFiles.map((a) => attachmentToViewerItem(a)),
+                                                  index: fileIdx,
+                                                })
+                                              }
+                                              className="inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-lg border border-black/10 bg-white/80 px-2.5 py-1 text-[12px] text-[#333] hover:border-black/25 hover:bg-white dark:border-white/10 dark:bg-[#222] dark:text-[#DDD] dark:hover:border-white/25 dark:hover:bg-[#2C2C2C]"
+                                              aria-label={`Lire ${att.name}`}
+                                              title="Cliquer pour ouvrir et lire"
+                                            >
+                                              <FileText className="h-3.5 w-3.5 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
+                                              <span className="truncate">{att.name}</span>
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                                 <p
                                   ref={(el) => {
                                     followUpTextRefs.current[m.id] = el;
@@ -1740,6 +1825,13 @@ export const GauthFusionView = memo(function GauthFusionView({
           </div>
         )}
       </div>
+      {viewerState && (
+        <AttachmentViewerModal
+          items={viewerState.items}
+          initialIndex={viewerState.index}
+          onClose={() => setViewerState(null)}
+        />
+      )}
     </div>
   );
 });

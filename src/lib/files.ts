@@ -1,4 +1,5 @@
 import type { Attachment } from '../types/tdbg.ts';
+import { registerAttachmentBase64, registerAttachmentBlob } from './attachmentCache.ts';
 
 const MAX_BYTES = 15 * 1024 * 1024; // 15 MB
 const MAX_IMAGE_DIM_DESKTOP = 1280;
@@ -836,6 +837,7 @@ async function readFileAsLocalText(
   const isCsv = /\.(csv|tsv)$/i.test(lowerName) || mimeType === 'text/csv';
   const trimmed = truncateText(rawText);
   const lines = rawText ? rawText.split(/\r?\n/).length : 0;
+  registerAttachmentBlob(id, file, file.name, mimeType || 'text/plain');
   return {
     id,
     name: file.name,
@@ -889,6 +891,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   ) {
     const initialMime = normalizeImageMime(mimeType, file.name);
     const optimized = await compressImageAndThumb(file, initialMime);
+    registerAttachmentBase64(id, optimized.base64, optimized.mimeType, file.name);
     return {
       id,
       name: file.name,
@@ -904,6 +907,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   // 3. PDF -> native Gemini document block (zero server parsing overhead)
   if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
     const base64 = await fileToBase64(file);
+    registerAttachmentBlob(id, file.slice(0, file.size, 'application/pdf'), file.name, 'application/pdf');
     return {
       id,
       name: file.name,
@@ -923,6 +927,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
     mimeType === 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
   if (isKnownOffice) {
+    registerAttachmentBlob(id, file, file.name, mimeType || 'application/octet-stream');
     try {
       const local = await extractOfficeClientSide(file);
       if (local) {
@@ -960,6 +965,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   const sniff = await sniffHeaderBytes(file);
   if (sniff.mime === 'application/pdf') {
     const base64 = await fileToBase64(file);
+    registerAttachmentBlob(id, file.slice(0, file.size, 'application/pdf'), file.name, 'application/pdf');
     return {
       id,
       name: file.name,
@@ -973,6 +979,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
   if (sniff.mime && sniff.mime.startsWith('image/')) {
     const initialMime = normalizeImageMime(sniff.mime, file.name);
     const optimized = await compressImageAndThumb(file, initialMime);
+    registerAttachmentBase64(id, optimized.base64, optimized.mimeType, file.name);
     return {
       id,
       name: file.name,
@@ -988,6 +995,7 @@ export async function processUploadedFile(file: File): Promise<Attachment> {
     try {
       const local = await extractOfficeClientSide(file);
       if (local) {
+        registerAttachmentBlob(id, file, file.name, mimeType || 'application/octet-stream');
         return {
           id,
           name: file.name,

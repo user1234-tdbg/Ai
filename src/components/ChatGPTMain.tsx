@@ -37,13 +37,10 @@ import {
   X,
 } from 'lucide-react';
 import { formatResponseDateTime } from '../lib/date.ts';
+import { getBestImageSrc } from '../lib/attachmentCache.ts';
 import { getUploadConcurrency, processUploadedFile } from '../lib/files.ts';
 import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
-import {
-  downloadImageAsPng,
-  imageUrlToPngBase64,
-  shareImageFile,
-} from '../lib/imageGallery.ts';
+import { imageUrlToPngBase64 } from '../lib/imageGallery.ts';
 import {
   cleanImagePrompt,
   isIllustratedExplanationPrompt,
@@ -78,6 +75,12 @@ import type { GoogleAccountInfo } from '../lib/auth.ts';
 import type { ActiveChatMode } from './ChatGPTSidebar.tsx';
 import { MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
 import { GeneratedImageCard, TdbgImageSkeleton } from './GeneratedImageCard.tsx';
+import {
+  AttachmentViewerModal,
+  attachmentToViewerItem,
+  type ViewerItem,
+} from './AttachmentViewerModal.tsx';
+import { InlineZoomableImage } from './InlineZoomableImage.tsx';
 import { ShareChatModal } from './ShareChatModal.tsx';
 import { LiveVoiceModal } from './LiveVoiceModal.tsx';
 import {
@@ -276,7 +279,7 @@ interface ChatMessageListProps {
   onSpeak: (id: string, text: string) => void;
   onRegenerate: (idx: number) => void;
   onEditImage: (editPrompt: string, currentImageUrl: string) => void;
-  onPreviewPhoto: (src: string, name: string) => void;
+  onOpenAttachments: (items: ViewerItem[], index: number) => void;
   onCancelOffline?: (msgId: string) => void;
   onRetryOffline?: (msgId: string) => void;
   exportingWordId?: string | null;
@@ -305,7 +308,7 @@ const ChatMessageList = memo(function ChatMessageList({
   onSpeak,
   onRegenerate,
   onEditImage,
-  onPreviewPhoto,
+  onOpenAttachments,
   onCancelOffline,
   onRetryOffline,
   exportingWordId,
@@ -353,43 +356,46 @@ const ChatMessageList = memo(function ChatMessageList({
                 ) : (
                   <>
                     {msg.attachments && msg.attachments.length > 0 && (() => {
-                      const imageAtts = msg.attachments.filter((a) => a.kind === 'image' && a.previewUrl);
-                      const fileAtts = msg.attachments.filter((a) => !(a.kind === 'image' && a.previewUrl));
+                      const allAtts = msg.attachments;
+                      const imageAtts = allAtts.filter((att) => att.kind === 'image' && att.previewUrl);
+                      const fileAtts = allAtts.filter((att) => !(att.kind === 'image' && att.previewUrl));
+                      const fileViewerItems = fileAtts.map((a) => attachmentToViewerItem(a));
                       return (
-                        <div className="mb-2 flex flex-col items-end gap-2">
+                        <div className="mb-2 flex w-full flex-col items-end gap-2">
                           {imageAtts.length > 0 && (
                             <div
-                              className={`grid gap-2 ${
+                              className={
                                 imageAtts.length === 1
-                                  ? 'grid-cols-1 max-w-[280px]'
-                                  : 'grid-cols-2 max-w-[360px]'
-                              }`}
+                                  ? 'flex w-full max-w-[540px] justify-end'
+                                  : 'grid w-full max-w-[540px] grid-cols-2 gap-2'
+                              }
                             >
                               {imageAtts.map((att) => (
-                                <button
+                                <InlineZoomableImage
                                   key={att.id}
-                                  type="button"
-                                  onClick={() => onPreviewPhoto(att.previewUrl!, att.name)}
-                                  className="group/img relative overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm transition-transform hover:scale-[1.01] dark:border-white/10"
-                                  aria-label={`Ouvrir ${att.name}`}
-                                >
-                                  <img
-                                    src={att.previewUrl}
-                                    alt={att.name}
-                                    className={`w-full object-cover ${
-                                      imageAtts.length === 1 ? 'max-h-[280px] min-h-[120px]' : 'aspect-square'
-                                    }`}
-                                  />
-                                </button>
+                                  src={getBestImageSrc(att) || att.previewUrl!}
+                                  alt={att.name}
+                                  attachment={att}
+                                  compact={imageAtts.length > 1}
+                                  frameClassName={
+                                    imageAtts.length === 1
+                                      ? 'w-full max-w-[280px] max-h-[280px] min-h-[120px]'
+                                      : undefined
+                                  }
+                                />
                               ))}
                             </div>
                           )}
                           {fileAtts.length > 0 && (
                             <div className="flex flex-wrap justify-end gap-1.5">
-                              {fileAtts.map((att) => (
-                                <div
+                              {fileAtts.map((att, fileIdx) => (
+                                <button
                                   key={att.id}
-                                  className="flex items-center gap-2 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs text-[#0D0D0D] dark:border-white/10 dark:bg-[#2F2F2F] dark:text-[#ECECEC]"
+                                  type="button"
+                                  onClick={() => onOpenAttachments(fileViewerItems, fileIdx)}
+                                  className="flex cursor-pointer items-center gap-2 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-left text-xs text-[#0D0D0D] transition-colors hover:border-black/25 hover:bg-[#EAEAEA] dark:border-white/10 dark:bg-[#2F2F2F] dark:text-[#ECECEC] dark:hover:border-white/25 dark:hover:bg-[#3A3A3A]"
+                                  aria-label={`Lire ${att.name}`}
+                                  title="Cliquer pour ouvrir et lire"
                                 >
                                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
                                     <FileText className="h-4 w-4" />
@@ -400,7 +406,7 @@ const ChatMessageList = memo(function ChatMessageList({
                                       <p className="text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
                                     )}
                                   </div>
-                                </div>
+                                </button>
                               ))}
                             </div>
                           )}
@@ -752,7 +758,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [micModalAction, setMicModalAction] = useState<MicAction | null>(null);
   const [feedback, setFeedback] = useState<Record<string, 'up' | 'down'>>({});
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [previewPhoto, setPreviewPhoto] = useState<{ src: string; name: string } | null>(null);
+  const [viewerState, setViewerState] = useState<{ items: ViewerItem[]; index: number } | null>(null);
   const [canvasTarget, setCanvasTarget] = useState<{
     msgId: string;
     title: string;
@@ -1862,8 +1868,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     }
   }, []);
 
-  const handlePreviewPhoto = useCallback((src: string, name: string) => {
-    setPreviewPhoto({ src, name });
+  const handleOpenAttachments = useCallback((items: ViewerItem[], index: number) => {
+    setViewerState({ items, index });
   }, []);
 
   const handleOpenCanvas = useCallback((msg: ChatMessage) => {
@@ -2225,64 +2231,74 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       )}
       {errorMsg && <p className="pointer-events-auto mb-2 px-3 text-xs text-red-500">{errorMsg}</p>}
 
-      {attachments.length > 0 && (
-        <div className="pointer-events-auto mb-2.5 flex flex-wrap items-center gap-2.5 px-1">
-          {attachments.map((att) =>
-            att.kind === 'image' && att.previewUrl ? (
-              <div
-                key={att.id}
-                className="group/att relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm dark:border-white/15"
-              >
-                <button
-                  type="button"
-                  onClick={() => setPreviewPhoto({ src: att.previewUrl!, name: att.name })}
-                  className="block h-full w-full"
-                  aria-label={`Aperçu ${att.name}`}
+      {attachments.length > 0 && (() => {
+        const fileOnlyAtts = attachments.filter((a) => !(a.kind === 'image' && a.previewUrl));
+        return (
+          <div className="pointer-events-auto mb-2.5 flex flex-wrap items-center gap-2.5 px-1">
+            {attachments.map((att) =>
+              att.kind === 'image' && att.previewUrl ? (
+                <div
+                  key={att.id}
+                  className="group/att relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-2xl border border-black/10 bg-black/5 shadow-sm dark:border-white/15"
                 >
                   <img
                     src={att.previewUrl}
                     alt={att.name}
                     className="h-full w-full object-cover"
                   />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
-                  aria-label={`Retirer ${att.name}`}
-                  className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white shadow-sm transition-transform hover:scale-110"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            ) : (
-              <div
-                key={att.id}
-                className="flex items-center gap-2.5 rounded-2xl border border-black/10 bg-[#F4F4F4] px-3 py-2 text-xs shadow-xs dark:border-white/12 dark:bg-[#303030]"
-              >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
-                  <FileText className="h-4 w-4" />
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                    aria-label={`Retirer ${att.name}`}
+                    className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/75 text-white shadow-sm transition-transform hover:scale-110"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </div>
-                <div className="min-w-0">
-                  <p className="max-w-[150px] truncate font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
-                    {att.name}
-                  </p>
-                  {att.summary && (
-                    <p className="text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
-                  aria-label={`Retirer ${att.name}`}
-                  className="ml-1 rounded-full p-1 text-[#8E8E8E] hover:bg-black/8 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+              ) : (
+                <div
+                  key={att.id}
+                  className="flex items-center gap-1 rounded-2xl border border-black/10 bg-[#F4F4F4] py-1.5 pl-2 pr-1.5 text-xs shadow-xs transition-colors hover:border-black/25 hover:bg-[#ECECEC] dark:border-white/12 dark:bg-[#303030] dark:hover:border-white/25 dark:hover:bg-[#3A3A3A]"
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )
-          )}
-        </div>
-      )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fIdx = Math.max(0, fileOnlyAtts.findIndex((x) => x.id === att.id));
+                      setViewerState({
+                        items: fileOnlyAtts.map((a) => attachmentToViewerItem(a)),
+                        index: fIdx,
+                      });
+                    }}
+                    className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left"
+                    aria-label={`Lire ${att.name}`}
+                    title="Cliquer pour ouvrir et lire"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-black/6 text-[#0D0D0D] dark:bg-white/10 dark:text-[#ECECEC]">
+                      <FileText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="max-w-[150px] truncate font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
+                        {att.name}
+                      </p>
+                      {att.summary && (
+                        <p className="text-[10.5px] text-[#8E8E8E]">{att.summary}</p>
+                      )}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}
+                    aria-label={`Retirer ${att.name}`}
+                    className="ml-0.5 rounded-full p-1 text-[#8E8E8E] hover:bg-black/8 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        );
+      })()}
 
       <div
         className={`pointer-events-auto rounded-[28px] border border-black/10 px-3 py-2.5 shadow-[0_2px_12px_rgba(0,0,0,0.06)] transition-colors focus-within:border-black/20 dark:border-white/8 dark:shadow-none dark:focus-within:border-white/18 ${
@@ -2789,7 +2805,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   onSpeak={handleSpeak}
                   onRegenerate={handleRegenerate}
                   onEditImage={handleEditImage}
-                  onPreviewPhoto={handlePreviewPhoto}
+                  onOpenAttachments={handleOpenAttachments}
                   onCancelOffline={handleCancelOfflineMessage}
                   onRetryOffline={handleRetryOfflineMessage}
                   exportingWordId={exportingWordId}
@@ -2916,51 +2932,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         onClose={() => setShareModalOpen(false)}
       />
 
-      {previewPhoto && (
-        <div
-          className="fixed inset-0 z-[85] flex flex-col items-center justify-center bg-black/92 p-4"
-          onClick={() => setPreviewPhoto(null)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Aperçu de la photo"
-        >
-          <button
-            type="button"
-            onClick={() => setPreviewPhoto(null)}
-            aria-label="Fermer l’aperçu"
-            className="absolute right-4 top-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20"
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <img
-            src={previewPhoto.src}
-            alt={previewPhoto.name}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[78vh] max-w-full rounded-2xl object-contain shadow-2xl"
-          />
-          <p className="mt-3 max-w-md truncate text-xs text-white/75">{previewPhoto.name}</p>
-          <div
-            className="mt-3 flex flex-wrap items-center justify-center gap-2"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => void shareImageFile(previewPhoto.src, previewPhoto.name.replace(/\.[^.]+$/, ''), previewPhoto.name)}
-              className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-medium text-[#0D0D0D] hover:opacity-90"
-            >
-              <Share2 className="h-4 w-4" />
-              Partager
-            </button>
-            <button
-              type="button"
-              onClick={() => void downloadImageAsPng(previewPhoto.src, previewPhoto.name.replace(/\.[^.]+$/, ''))}
-              className="inline-flex items-center gap-2 rounded-full bg-white/15 px-4 py-2 text-sm font-medium text-white hover:bg-white/25"
-            >
-              <Download className="h-4 w-4" />
-              Télécharger
-            </button>
-          </div>
-        </div>
+      {viewerState && (
+        <AttachmentViewerModal
+          items={viewerState.items}
+          initialIndex={viewerState.index}
+          onClose={() => setViewerState(null)}
+        />
       )}
 
       {canvasTarget && (
