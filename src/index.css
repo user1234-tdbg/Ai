@@ -139,6 +139,10 @@
     -webkit-overflow-scrolling: touch;
   }
 
+  .tdbg-msg-article {
+    contain: layout style;
+  }
+
   /* Minimal ChatGPT-style scrollbars */
   ::-webkit-scrollbar {
     width: 8px;
@@ -319,23 +323,39 @@
   animation: voiceBreathe 3.6s ease-in-out infinite;
 }
 
-/* ChatGPT-identical clean math, physics & chemistry equations (KaTeX) */
+/* ChatGPT-identical clean math, physics & chemistry equations (KaTeX 0.19.1) */
 .tdbg-prose .katex,
 .tdbg-math .katex {
-  font-size: 1.04em;
+  font-size: 1.05em;
   line-height: 1.25;
   color: inherit;
   overflow-wrap: normal;
   word-break: normal;
-  white-space: normal;
+  white-space: nowrap;
+}
+.tdbg-prose .tdbg-math-inline,
+.tdbg-math-inline {
+  display: inline;
+  vertical-align: baseline;
+}
+.tdbg-math-display {
   max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+.tdbg-math-display .katex-display {
+  margin: 0.35rem 0;
 }
 .tdbg-prose .katex-display,
 .tdbg-math .katex-display {
   display: block;
   width: 100%;
   max-width: 100%;
-  margin: 1.15rem 0;
+  margin: 1rem 0;
   padding: 0.35rem 0.2rem;
   background: transparent;
   border: none;

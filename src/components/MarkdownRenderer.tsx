@@ -2,9 +2,16 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
 import katex from 'katex';
 import { Check, Code2, Copy, Download, Eye } from 'lucide-react';
+import { FunctionPlotter } from './FunctionPlotter.tsx';
+import {
+  VariationTableCard,
+  convertBoxTableToMarkdown,
+  looksLikeVariationTableText,
+  parseVariationTable,
+} from './VariationTableCard.tsx';
+import type { CitationSource } from '../types/tdbg.ts';
 
 interface CodeBlockProps {
   language?: string;
@@ -41,7 +48,7 @@ function buildPreviewSrcDoc(lang: string, code: string): string {
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:16px;font-family:system-ui,-apple-system,sans-serif;}</style></head><body>${code}</body></html>`;
 }
 
-function CodeBlock({ language, children }: CodeBlockProps) {
+const CodeBlock = memo(function CodeBlock({ language, children }: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -130,10 +137,11 @@ function CodeBlock({ language, children }: CodeBlockProps) {
       )}
     </div>
   );
-}
+});
 
 interface MarkdownRendererProps {
   content: string;
+  sources?: CitationSource[];
 }
 
 const BALANCED_ENVS = [
@@ -149,41 +157,68 @@ const BALANCED_ENVS = [
   'smallmatrix',
 ];
 
+function replaceBalancedMacro(
+  input: string,
+  macroName: string,
+  transform: (body: string) => string
+): string {
+  const token = `\\${macroName}{`;
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    const idx = input.indexOf(token, i);
+    if (idx === -1) {
+      out += input.slice(i);
+      break;
+    }
+    if (isEscaped(input, idx)) {
+      out += input.slice(i, idx + token.length);
+      i = idx + token.length;
+      continue;
+    }
+    out += input.slice(i, idx);
+    let depth = 1;
+    let j = idx + token.length;
+    while (j < input.length && depth > 0) {
+      if (input[j] === '{' && !isEscaped(input, j)) depth++;
+      else if (input[j] === '}' && !isEscaped(input, j)) depth--;
+      j++;
+    }
+    if (depth === 0) {
+      const body = input.slice(idx + token.length, j - 1);
+      out += transform(body);
+      i = j;
+    } else {
+      out += input.slice(idx);
+      break;
+    }
+  }
+
+  return out;
+}
+
 function convertChemFormula(inner: string): string {
   return inner
     .trim()
     .replace(/<=>|<-->|\\rightleftharpoons/g, ' \\rightleftharpoons ')
     .replace(/->|-->/g, ' \\longrightarrow ')
     .replace(/<-/g, ' \\longleftarrow ')
-    .replace(/\b([A-Z][a-z]?)(\d+)/g, '$1_{$2}')
-    .replace(/\)(?=\d)(\d+)/g, ')_{$1}')
+    .replace(/(\))\s*(\d+)/g, '$1_{$2}')
+    .replace(/([A-Z][a-z]?)(\d+)/g, '$1_{$2}')
+    .replace(/\^([0-9]*[+\-])/g, '^{$1}')
+    .replace(/([A-Za-z0-9}])([+\-])(?=\s|$|\)|\]|,|\.)/g, '$1^{$2}')
     .replace(/\s*\^\s*\{([^}]+)\}/g, '^{$1}')
-    .replace(/\s+/g, '\\,');
+    .replace(/\s*\+\s*/g, ' + ')
+    .replace(/(\d+)\s+([A-Z])/g, '$1\\,$2')
+    .replace(/([a-zA-Z0-9})\]])\s+([a-zA-Z(])/g, '$1\\,$2');
 }
 
 function convertChemMacro(expr: string): string {
-  // Handle `\ce{...}` and `\pu{...}` with simple balanced-brace scanning
-  return expr
-    .replace(/\\ce\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, (_, body: string) => {
-      const converted = body
-        .trim()
-        .replace(/<=>|<-->/g, ' \\rightleftharpoons ')
-        .replace(/->|-->/g, ' \\longrightarrow ')
-        .replace(/<-/g, ' \\longleftarrow ')
-        .replace(/(\))\s*(\d+)/g, '$1_{$2}')
-        .replace(/([A-Z][a-z]?)(\d+)/g, '$1_{$2}')
-        .replace(/\s+\+\s+/g, ' + ')
-        .replace(/\s+\\longrightarrow\s+/g, ' \\longrightarrow ')
-        .replace(/\s+\\rightleftharpoons\s+/g, ' \\rightleftharpoons ')
-        .replace(/\s+\\longleftarrow\s+/g, ' \\longleftarrow ')
-        .replace(/(\d+)\s+([A-Z])/g, '$1\\,$2')
-        .replace(/([a-zA-Z0-9})\]])\s+([a-zA-Z(])/g, '$1\\,$2');
-      return `\\mathrm{${converted}}`;
-    })
-    .replace(/\\pu\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}/g, (_, body: string) => {
-      const unit = convertChemFormula(body);
-      return `\\mathrm{${unit}}`;
-    });
+  // Handle nested `\ce{...}` and `\pu{...}` with balanced-brace scanning
+  let out = replaceBalancedMacro(expr, 'ce', (body) => `\\mathrm{${convertChemFormula(body)}}`);
+  out = replaceBalancedMacro(out, 'pu', (body) => `\\mathrm{${convertChemFormula(body)}}`);
+  return out;
 }
 
 function sanitizeLatexExpression(expr: string): string {
@@ -331,18 +366,18 @@ function normalizeInlineLine(line: string): string {
   // Leave display math delimiter lines untouched
   if (/^\s*\$\$/.test(line)) return line;
 
-  // Trim spaces immediately inside `$ ... $` so remark-math parses them just like ChatGPT
+  // Trim spaces immediately inside `$ ... $` and escape non-math prose/currency pairs so remark-math never breaks them
   let fixed = splitInlineDollarSegments(line)
     .map((seg) => {
       if (!seg.isMath) return seg.raw;
       const hasEdgeSpace = /^\s|\s$/.test(seg.inner);
       const trimmed = seg.inner.trim();
-      if (!trimmed) return seg.raw;
+      if (!trimmed) return `\\$${seg.inner}\\$`;
       if (looksLikeMath(trimmed)) {
         const cleaned = sanitizeLatexExpression(trimmed);
         return hasEdgeSpace || cleaned !== trimmed ? `$${cleaned}$` : seg.raw;
       }
-      return seg.raw;
+      return `\\$${seg.inner}\\$`;
     })
     .join('');
 
@@ -432,68 +467,273 @@ function splitProtectingCode(raw: string): Array<{ isCode: boolean; text: string
   return result;
 }
 
+const BARE_ENV_NAMES =
+  'align\\*?|aligned|equation\\*?|gather\\*?|gathered|eqnarray\\*?|split|multline\\*?|subequations|cases|array|pmatrix|bmatrix|vmatrix|Vmatrix|Bmatrix|matrix|tabular';
+
+/**
+ * Replaces unescaped `\[...\]` and `\(...\)` delimiters WITHOUT misinterpreting
+ * LaTeX row-break spacing arguments like `\\[6pt]` inside matrices or aligned blocks.
+ */
+function convertBracketDelimiters(
+  input: string,
+  openDelim: string,
+  closeDelim: string,
+  wrap: (inner: string) => string
+): string {
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    const start = input.indexOf(openDelim, i);
+    if (start === -1) {
+      out += input.slice(i);
+      break;
+    }
+    // Skip escaped backslashes like `\\[6pt]` (where `start` points at the second `\`)
+    if (isEscaped(input, start)) {
+      out += input.slice(i, start + openDelim.length);
+      i = start + openDelim.length;
+      continue;
+    }
+    let end = -1;
+    let search = start + openDelim.length;
+    while (search < input.length) {
+      const candidate = input.indexOf(closeDelim, search);
+      if (candidate === -1) break;
+      if (!isEscaped(input, candidate)) {
+        end = candidate;
+        break;
+      }
+      search = candidate + closeDelim.length;
+    }
+    if (end === -1) {
+      out += input.slice(i, start + openDelim.length);
+      i = start + openDelim.length;
+      continue;
+    }
+    out += input.slice(i, start);
+    out += wrap(input.slice(start + openDelim.length, end));
+    i = end + closeDelim.length;
+  }
+
+  return out;
+}
+
+const TABLE_UNWRAP_LANGS = new Set([
+  '',
+  'text',
+  'txt',
+  'plaintext',
+  'ascii',
+  'latex',
+  'tex',
+  'math',
+  'tikz',
+  'tkz',
+  'tkz-tab',
+  'markdown',
+  'md',
+  'table',
+  'tableau',
+  'variation',
+  'variations',
+]);
+
+function looksLikeMarkdownPipeTable(raw: string): boolean {
+  const lines = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return false;
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (
+      lines[i].includes('|') &&
+      /^\|?[\s:]*-{2,}[\s:]*(\|[\s:]*-{2,}[\s:]*)+\|?$/.test(lines[i + 1])
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function looksLikeBoxTable(raw: string): boolean {
+  const hasUnicodeBox = /[┌┐└┘├┤┬┴┼─━│]/.test(raw) && raw.includes('│');
+  const hasAsciiGrid = /^\s*\+[-=+]+\+\s*$/m.test(raw) && /^\s*\|.+\|\s*$/m.test(raw);
+  return hasUnicodeBox || hasAsciiGrid;
+}
+
+/**
+ * Automatically unwraps variation tables, sign tables, LaTeX arrays/tabular, tkz-tab blocks,
+ * Markdown pipe tables, and ASCII/Unicode box tables that were accidentally emitted inside code fences.
+ */
+function preprocessCodeTablesAndVariations(raw: string): string {
+  if (!raw) return '';
+  const hasFence = raw.includes('```');
+  const hasTkz = raw.includes('\\tkzTab');
+  const hasUnicodeBox = raw.includes('┌') && raw.includes('│');
+  if (!hasFence && !hasTkz && !hasUnicodeBox) return raw;
+
+  let out = raw.replace(/\r\n?/g, '\n');
+
+  // 1. Inspect fenced code blocks with non-programming language tags
+  if (hasFence) {
+    out = out.replace(
+      /```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g,
+      (full, langRaw: string, bodyRaw: string) => {
+        const lang = (langRaw || '').toLowerCase();
+        if (!TABLE_UNWRAP_LANGS.has(lang)) return full;
+        const body = bodyRaw.trim();
+        if (!body) return full;
+
+        // Already tagged variation/tableau/tkz-tab
+        if (lang === 'variation' || lang === 'variations' || lang === 'tableau' || lang === 'tkz-tab') {
+          if (parseVariationTable(body)) {
+            return `\n\n\`\`\`variation\n${body}\n\`\`\`\n\n`;
+          }
+          if (looksLikeMarkdownPipeTable(body)) {
+            return `\n\n${body}\n\n`;
+          }
+          const md = convertBoxTableToMarkdown(body);
+          if (md) return `\n\n${md}\n\n`;
+          return full;
+        }
+
+        // tkz-tab / tikz variation table
+        if (/\\tkzTab(Init|Line|Var)\b/.test(body)) {
+          if (parseVariationTable(body)) {
+            return `\n\n\`\`\`variation\n${body}\n\`\`\`\n\n`;
+          }
+          return full;
+        }
+
+        // LaTeX \begin{array} or \begin{tabular} accidentally wrapped in a code block
+        if (
+          !/\\documentclass\b|\\begin\{document\}/.test(body) &&
+          /\\begin\{(?:array|tabular|cases|pmatrix|bmatrix|vmatrix|matrix|aligned|gathered)\}/.test(body)
+        ) {
+          const cleaned = sanitizeLatexExpression(
+            body.replace(/^\$\$|\$\$$/g, '').trim()
+          );
+          return `\n\n$$\n${cleaned}\n$$\n\n`;
+        }
+
+        // Markdown pipe table accidentally wrapped in ``` / ```markdown / ```text
+        if (looksLikeMarkdownPipeTable(body)) {
+          return `\n\n${body}\n\n`;
+        }
+
+        // ASCII / Unicode variation or sign table inside code block
+        if (looksLikeVariationTableText(body)) {
+          if (parseVariationTable(body)) {
+            return `\n\n\`\`\`variation\n${body}\n\`\`\`\n\n`;
+          }
+          const mdFallback = convertBoxTableToMarkdown(body);
+          if (mdFallback) return `\n\n${mdFallback}\n\n`;
+        }
+
+        // Generic ASCII `+---+---+` or Unicode `┌─┬─┐` table inside text/ascii/untagged block
+        if (looksLikeBoxTable(body)) {
+          const md = convertBoxTableToMarkdown(body);
+          if (md) return `\n\n${md}\n\n`;
+        }
+
+        return full;
+      }
+    );
+  }
+
+  // 2. Catch bare \begin{tikzpicture}...\tkzTabInit...\end{tikzpicture} outside code fences
+  if (out.includes('\\tkzTab')) {
+    out = out.replace(
+      /\\begin\{tikzpicture\}[\s\S]*?\\tkzTabInit[\s\S]*?\\end\{tikzpicture\}/g,
+      (block) => (parseVariationTable(block) ? `\n\n\`\`\`variation\n${block}\n\`\`\`\n\n` : block)
+    );
+    // Catch standalone bare \tkzTabInit ... \tkzTabVar{...}
+    if (!out.includes('```variation') && out.includes('\\tkzTabInit')) {
+      out = out.replace(
+        /\\tkzTabInit[\s\S]*?(?:\\tkzTabVar(?:\[[^\]]*\])?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\\tkzTabLine(?:\[[^\]]*\])?\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})/g,
+        (block) => (parseVariationTable(block) ? `\n\n\`\`\`variation\n${block}\n\`\`\`\n\n` : block)
+      );
+    }
+  }
+
+  return out;
+}
+
 function normalizeMathDelimiters(raw: string): string {
   if (!raw) return '';
   const unified = raw.replace(/\r\n?/g, '\n');
+  // Fast exit for plain prose without math delimiters or backslashes
+  if (
+    !unified.includes('$') &&
+    !unified.includes('\\') &&
+    !unified.includes('---') &&
+    !/#{1,6}[ \t]/.test(unified)
+  ) {
+    return unified;
+  }
   const segments = splitProtectingCode(unified);
 
   return segments
     .map((seg) => {
       if (seg.isCode) return seg.text;
 
-      let out = seg.text
-        // Convert ChatGPT \[...\] and \(...\) delimiters cleanly
-        .replace(/\\\[([\s\S]*?)\\\]/g, (_, expr: string) => {
-          const cleaned = sanitizeLatexExpression(expr.trim());
-          return `\n\n$$\n${cleaned}\n$$\n\n`;
-        })
-        .replace(/\\\(([\s\S]*?)\\\)/g, (_, expr: string) => {
-          const cleaned = sanitizeLatexExpression(expr.trim());
-          return `$${cleaned}$`;
-        });
-
-      // Wrap standalone bare LaTeX block environments written without `$$` delimiters
-      out = out.replace(
-        /(^|\n)[ \t]*(\\begin\{(align\*?|equation\*?|gather\*?|eqnarray\*?|cases|array|pmatrix|bmatrix|vmatrix|tabular)\}[\s\S]*?\\end\{\3\})[ \t]*(?=\n|$)/g,
-        (full, lead: string, body: string, _env: string, offset: number, src: string) => {
-          const before = src.slice(Math.max(0, offset - 12), offset + lead.length);
-          if (/\$\$\s*$/.test(before)) return full;
-          const cleaned = sanitizeLatexExpression(body.trim());
-          return `${lead}\n$$\n${cleaned}\n$$\n`;
-        }
-      );
-
-      // Fix lines where opening `$$` was dropped before `... \end{cases|array|...}$$`
-      out = out.replace(
-        /(^|\n)([^\n$]*\\end\{(?:cases|aligned|gathered|pmatrix|bmatrix|array)\})\s*\$\$/g,
-        (_, lead: string, body: string) => `${lead}\n$$\n${sanitizeLatexExpression(body.trim())}\n$$\n`
-      );
-
-      // Sanitize and isolate every existing `$$...$$` display block cleanly (callback avoids JS `$$` -> `$` escape bug)
-      out = out.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr: string) => {
+      // 1. Protect already-delimited `$$...$$` blocks FIRST so `\\[6pt]` or `\(` inside them is never altered
+      const displayBlocks: string[] = [];
+      const stash = (expr: string) => {
         const cleaned = sanitizeLatexExpression(expr.trim());
-        return `\n\n$$\n${cleaned}\n$$\n\n`;
+        const token = `\uE000TDBG_MATH_${displayBlocks.length}\uE001`;
+        displayBlocks.push(`\n\n$$\n${cleaned}\n$$\n\n`);
+        return token;
+      };
+
+      let out = seg.text.replace(/\$\$([\s\S]*?)\$\$/g, (_, expr: string) => stash(expr));
+
+      // 2. Convert unescaped `\[...\]` display blocks safely (never touches `\\[6pt]`)
+      out = convertBracketDelimiters(out, '\\[', '\\]', (expr) => stash(expr));
+
+      // 3. Convert unescaped `\(...\)` inline expressions safely
+      out = convertBracketDelimiters(out, '\\(', '\\)', (expr) => {
+        const cleaned = sanitizeLatexExpression(expr.trim());
+        return cleaned ? `$${cleaned}$` : '';
       });
 
-      // Handle unclosed trailing `$$` block (e.g. while streaming a multi-line proof)
+      // 4. Wrap standalone bare LaTeX block environments written without `$$` delimiters
+      const bareEnvRe = new RegExp(
+        `(^|\\n)[ \\t]*(\\\\begin\\{(${BARE_ENV_NAMES})\\}[\\s\\S]*?\\\\end\\{\\3\\})[ \\t]*(?=\\n|$)`,
+        'g'
+      );
+      out = out.replace(bareEnvRe, (_, lead: string, body: string) => `${lead}${stash(body)}`);
+
+      // 5. Fix lines where opening `$$` was dropped before `... \end{cases|array|...}$$`
+      out = out.replace(
+        /(^|\n)([^\n$]*\\end\{(?:cases|aligned|gathered|pmatrix|bmatrix|vmatrix|matrix|array)\})\s*\$\$/g,
+        (_, lead: string, body: string) => `${lead}${stash(body)}`
+      );
+
+      // 6. Handle unclosed trailing `$$` block (e.g. while streaming a multi-line proof)
       const ddMatches = out.match(/\$\$/g) || [];
       if (ddMatches.length % 2 === 1) {
         const lastIdx = out.lastIndexOf('$$');
         const before = out.slice(0, lastIdx);
-        const inside = sanitizeLatexExpression(out.slice(lastIdx + 2).trim());
-        out = inside ? `${before}\n\n$$\n${inside}\n$$\n` : before;
+        const inside = out.slice(lastIdx + 2).trim();
+        out = inside ? `${before}${stash(inside)}` : before;
       }
 
-      // Normalize inline dollars line-by-line outside display math blocks, and de-glue squished Markdown structure
-      const parts = out.split(/(\$\$[\s\S]*?\$\$)/g);
-      return parts
-        .map((part, idx) => {
-          if (idx % 2 === 1) return part;
-          const withInline = part.split('\n').map(normalizeInlineLine).join('\n');
-          return repairGluedMarkdown(withInline);
-        })
-        .join('')
-        .replace(/\n{3,}/g, '\n\n');
+      // 7. Normalize inline dollars line-by-line and de-glue squished Markdown structure
+      out = out
+        .split('\n')
+        .map((line) => (line.includes('\uE000TDBG_MATH_') ? line : normalizeInlineLine(line)))
+        .join('\n');
+      out = repairGluedMarkdown(out);
+
+      // 8. Restore protected display math blocks
+      out = out.replace(/\uE000TDBG_MATH_(\d+)\uE001/g, (_, idx: string) => {
+        return displayBlocks[Number(idx)] ?? '';
+      });
+
+      return out.replace(/\n{3,}/g, '\n\n');
     })
     .join('');
 }
@@ -540,21 +780,54 @@ function splitStableBlocks(markdown: string): string[] {
   return blocks.length > 0 ? blocks : [markdown];
 }
 
+const KATEX_MACROS: Record<string, string> = {
+  '\\R': '\\mathbb{R}',
+  '\\N': '\\mathbb{N}',
+  '\\Z': '\\mathbb{Z}',
+  '\\Q': '\\mathbb{Q}',
+  '\\C': '\\mathbb{C}',
+  '\\K': '\\mathbb{K}',
+  '\\vect': '\\vec{#1}',
+  '\\degree': '^\\circ',
+  '\\degres': '^\\circ',
+  '\\leqslant': '\\leq',
+  '\\geqslant': '\\geq',
+};
+
+const KATEX_DIRECT_OPTS = {
+  throwOnError: false,
+  strict: false,
+  trust: false,
+  errorColor: 'inherit',
+  output: 'html' as const,
+  macros: KATEX_MACROS,
+};
+
+const katexRenderCache = new Map<string, string>();
+const MAX_KATEX_CACHE = 400;
+
+function renderKatexSafe(expr: string, displayMode: boolean): string {
+  const cleaned = sanitizeLatexExpression(expr.trim());
+  if (!cleaned) return '';
+  const cacheKey = `${displayMode ? 'D:' : 'I:'}${cleaned}`;
+  const hit = katexRenderCache.get(cacheKey);
+  if (hit !== undefined) return hit;
+  try {
+    const html = katex.renderToString(cleaned, { ...KATEX_DIRECT_OPTS, displayMode });
+    if (katexRenderCache.size >= MAX_KATEX_CACHE) {
+      const oldest = katexRenderCache.keys().next().value;
+      if (oldest !== undefined) katexRenderCache.delete(oldest);
+    }
+    katexRenderCache.set(cacheKey, html);
+    return html;
+  } catch {
+    return '';
+  }
+}
+
 const REMARK_PLUGINS: Array<any> = [
   remarkGfm,
   [remarkMath, { singleDollarTextMath: true }],
-];
-const REHYPE_PLUGINS: Array<any> = [
-  [
-    rehypeKatex,
-    {
-      throwOnError: false,
-      strict: false,
-      trust: false,
-      errorColor: 'inherit',
-      output: 'html',
-    },
-  ],
 ];
 
 const MARKDOWN_COMPONENTS: Components = {
@@ -597,9 +870,61 @@ const MARKDOWN_COMPONENTS: Components = {
       />
     );
   },
+  pre({ children }) {
+    return <>{children}</>;
+  },
   code({ className, children, ...props }) {
-    const match = /language-(\w+)/.exec(className || '');
+    const cls = className || '';
     const text = String(children).replace(/\n$/, '');
+    if (cls.includes('math-display')) {
+      const html = renderKatexSafe(text, true);
+      if (html) {
+        return (
+          <div
+            className="tdbg-math-display my-3 w-full max-w-full overflow-x-auto overscroll-x-contain"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        );
+      }
+      return <p className="my-2 font-mono text-sm whitespace-pre-wrap break-words">{text}</p>;
+    }
+    if (cls.includes('math-inline')) {
+      const html = renderKatexSafe(text, false);
+      if (html) {
+        return (
+          <span
+            className="tdbg-math-inline"
+            dangerouslySetInnerHTML={{ __html: html }}
+          />
+        );
+      }
+      return <span className="font-mono text-[0.92em]">{text}</span>;
+    }
+    const match = /language-([\w-]+)/.exec(cls);
+    const langLower = match?.[1]?.toLowerCase() || '';
+    if (langLower === 'variation' || langLower === 'variations' || langLower === 'tableau' || langLower === 'tkz-tab') {
+      const parsed = parseVariationTable(text);
+      if (parsed) {
+        return <VariationTableCard table={parsed} />;
+      }
+    }
+    if (langLower === 'plot' || langLower === 'graph') {
+      const exprs = text
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#') && !l.startsWith('//'))
+        .slice(0, 4);
+      if (exprs.length > 0) {
+        return <FunctionPlotter initialExpressions={exprs} compact />;
+      }
+    }
+    // Live safety net for variation/box tables streamed without a closing fence yet
+    if (TABLE_UNWRAP_LANGS.has(langLower) && looksLikeVariationTableText(text)) {
+      const parsed = parseVariationTable(text);
+      if (parsed) {
+        return <VariationTableCard table={parsed} />;
+      }
+    }
     const isBlock = Boolean(match) || text.includes('\n');
     if (isBlock) {
       return <CodeBlock language={match?.[1]}>{text}</CodeBlock>;
@@ -644,7 +969,6 @@ const MarkdownBlock = memo(function MarkdownBlock({ block }: { block: string }) 
     <MarkdownErrorBoundary fallback={block}>
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
         components={MARKDOWN_COMPONENTS}
       >
         {block}
@@ -653,11 +977,37 @@ const MarkdownBlock = memo(function MarkdownBlock({ block }: { block: string }) 
   );
 });
 
-export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: MarkdownRendererProps) {
+function injectInlineCitations(raw: string, sources?: CitationSource[]): string {
+  if (!sources || sources.length === 0) return raw;
+  const safeSources = sources.filter(
+    (s) => typeof s?.url === 'string' && /^https?:\/\//i.test(s.url.trim())
+  );
+  if (safeSources.length === 0) return raw;
+  return splitProtectingCode(raw)
+    .map((seg) => {
+      if (seg.isCode) return seg.text;
+      // Convert standalone `[1]`, `[2]` references (not already markdown links `[1](...)` or definitions)
+      return seg.text.replace(/\[(\d{1,2})\](?!\(|:)/g, (full, numStr: string) => {
+        const idx = Number(numStr) - 1;
+        const src = safeSources[idx];
+        if (!src) return full;
+        const safeUrl = src.url.trim().replace(/[()]/g, encodeURIComponent);
+        return `[[${numStr}]](${safeUrl})`;
+      });
+    })
+    .join('');
+}
+
+export const MarkdownRenderer = memo(function MarkdownRenderer({
+  content,
+  sources,
+}: MarkdownRendererProps) {
   const blocks = useMemo(() => {
-    const normalized = normalizeMathDelimiters(content);
+    const unwrapped = preprocessCodeTablesAndVariations(content);
+    const withCitations = injectInlineCitations(unwrapped, sources);
+    const normalized = normalizeMathDelimiters(withCitations);
     return splitStableBlocks(normalized);
-  }, [content]);
+  }, [content, sources]);
 
   return (
     <div className="tdbg-prose min-w-0 max-w-full">
@@ -667,24 +1017,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content }: Mark
     </div>
   );
 });
-
-const KATEX_DIRECT_OPTS = {
-  throwOnError: false,
-  strict: false,
-  trust: false,
-  errorColor: 'inherit',
-  output: 'html' as const,
-};
-
-function renderKatexSafe(expr: string, displayMode: boolean): string {
-  const cleaned = sanitizeLatexExpression(expr.trim());
-  if (!cleaned) return '';
-  try {
-    return katex.renderToString(cleaned, { ...KATEX_DIRECT_OPTS, displayMode });
-  } catch {
-    return '';
-  }
-}
 
 function hasMathMarkers(text: string): boolean {
   return (
@@ -709,18 +1041,27 @@ export const MathText = memo(function MathText({
   const nodes = useMemo(() => {
     if (!text || !hasMathMarkers(text)) return null;
 
+    const displayBlocks: string[] = [];
+    const stash = (expr: string) => {
+      const token = `\uE000TDBG_INLINE_MATH_${displayBlocks.length}\uE001`;
+      displayBlocks.push(expr);
+      return token;
+    };
+
     let normalized = text
       .replace(/\r\n?/g, '\n')
-      .replace(/\\\[([\s\S]*?)\\\]/g, (_, expr: string) => `$$${expr}$$`)
-      .replace(/\\\(([\s\S]*?)\\\)/g, (_, expr: string) => `$${expr}$`)
-      .replace(
-        /(^|\n)[ \t]*(\\begin\{(align\*?|equation\*?|gather\*?|eqnarray\*?|cases|array|pmatrix|bmatrix|vmatrix|tabular)\}[\s\S]*?\\end\{\3\})[ \t]*(?=\n|$)/g,
-        (full, lead: string, body: string, _env: string, offset: number, src: string) => {
-          const before = src.slice(Math.max(0, offset - 8), offset + lead.length);
-          if (/\$\$\s*$/.test(before)) return full;
-          return `${lead}$$${body}$$`;
-        }
-      );
+      .replace(/\$\$([\s\S]*?)\$\$/g, (_, expr: string) => stash(expr));
+    normalized = convertBracketDelimiters(normalized, '\\[', '\\]', (expr) => stash(expr));
+    normalized = convertBracketDelimiters(normalized, '\\(', '\\)', (expr) => `$${expr}$`);
+    const bareEnvRe = new RegExp(
+      `(^|\\n)[ \\t]*(\\\\begin\\{(${BARE_ENV_NAMES})\\}[\\s\\S]*?\\\\end\\{\\3\\})[ \\t]*(?=\\n|$)`,
+      'g'
+    );
+    normalized = normalized.replace(bareEnvRe, (_, lead: string, body: string) => `${lead}${stash(body)}`);
+    normalized = normalized.replace(
+      /\uE000TDBG_INLINE_MATH_(\d+)\uE001/g,
+      (_, idx: string) => `$$${displayBlocks[Number(idx)] ?? ''}$$`
+    );
 
     const out: Array<{ key: string; kind: 'text' | 'inline' | 'display'; value: string }> = [];
     const blockParts = normalized.split(/(\$\$[\s\S]*?\$\$)/g);

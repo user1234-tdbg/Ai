@@ -5,6 +5,7 @@ import { ChatGPTSidebar, type ActiveChatMode } from './components/ChatGPTSidebar
 import { SharedChatView } from './components/SharedChatView.tsx';
 import { StartupSplash } from './components/StartupSplash.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
+import { ProjectModal } from './components/ProjectModal.tsx';
 import {
   LibraryModal,
   PricingModal,
@@ -43,14 +44,17 @@ import {
   getDefaultProfile,
   loadConversations,
   loadProfile,
+  loadProjects,
   loadStoredFiles,
   saveConversations,
   saveProfile,
+  saveProjects,
   saveStoredFiles,
 } from './lib/storage.ts';
 import type {
   ChatMessage,
   Conversation,
+  ProjectFolder,
   StoredFileRecord,
   SubscriptionPlanId,
   UserProfile,
@@ -76,6 +80,12 @@ export default function App() {
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<ActiveChatMode>(() => profile.defaultModel || 'auto');
   const [storedFiles, setStoredFiles] = useState<StoredFileRecord[]>(() => loadStoredFiles());
+  const [projects, setProjects] = useState<ProjectFolder[]>(() => loadProjects());
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [projectModalState, setProjectModalState] = useState<{ open: boolean; project: ProjectFolder | null }>({
+    open: false,
+    project: null,
+  });
   const [sharedIdParam, setSharedIdParam] = useState<string | null>(() => {
     try {
       return new URLSearchParams(window.location.search).get('share');
@@ -689,6 +699,54 @@ export default function App() {
     const found = conversationsRef.current.find((c) => c.id === id);
     if (found?.isFusion) setActiveMode('fusion');
     else if (found?.mode) setActiveMode(found.mode);
+    if (found?.projectId) setActiveProjectId(found.projectId);
+  }, []);
+
+  const handleSaveProject = useCallback((proj: ProjectFolder) => {
+    setProjects((prev) => {
+      const exists = prev.some((p) => p.id === proj.id);
+      const next = exists ? prev.map((p) => (p.id === proj.id ? proj : p)) : [proj, ...prev];
+      saveProjects(next);
+      return next;
+    });
+    setActiveProjectId(proj.id);
+  }, []);
+
+  const handleDeleteProject = useCallback((projectId: string) => {
+    setProjects((prev) => {
+      const next = prev.filter((p) => p.id !== projectId);
+      saveProjects(next);
+      return next;
+    });
+    setConversations((prev) => {
+      const next = prev.map((c) => (c.projectId === projectId ? { ...c, projectId: undefined } : c));
+      saveConversations(next);
+      return next;
+    });
+    setActiveProjectId((curr) => (curr === projectId ? null : curr));
+  }, []);
+
+  const handleMoveConversationToProject = useCallback((convId: string, projectId: string | undefined) => {
+    setConversations((prev) => {
+      const next = prev.map((c) => (c.id === convId ? { ...c, projectId } : c));
+      saveConversations(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateMessageContent = useCallback((convId: string, msgId: string, updatedContent: string) => {
+    setConversations((prev) => {
+      const next = prev.map((c) => {
+        if (c.id !== convId) return c;
+        return {
+          ...c,
+          updatedAt: Date.now(),
+          messages: c.messages.map((m) => (m.id === msgId ? { ...m, content: updatedContent } : m)),
+        };
+      });
+      saveConversations(next);
+      return next;
+    });
   }, []);
 
   const handleRecordFile = useCallback((rec: StoredFileRecord) => {
@@ -843,6 +901,15 @@ export default function App() {
         profile={profile}
         onToggleTheme={handleToggleTheme}
         onSetThemeMode={handleSetThemeMode}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onSelectProject={(pid) => {
+          setActiveProjectId(pid);
+          setActiveConversationId(null);
+        }}
+        onCreateProject={() => setProjectModalState({ open: true, project: null })}
+        onEditProject={(proj) => setProjectModalState({ open: true, project: proj })}
+        onMoveConversationToProject={handleMoveConversationToProject}
       />
 
       <ChatGPTMain
@@ -853,13 +920,35 @@ export default function App() {
         onExpandSidebar={handleExpandSidebar}
         onOpenMobileSidebar={handleOpenMobileSidebar}
         onNewChat={handleNewAutoChat}
-        onSaveConversation={handleSaveConversation}
+        onSaveConversation={(conv) =>
+          handleSaveConversation(
+            !conv.projectId && activeProjectId ? { ...conv, projectId: activeProjectId } : conv
+          )
+        }
         onSaveFeedback={handleSaveMessageFeedback}
+        onUpdateMessageContent={handleUpdateMessageContent}
         onRecordFile={handleRecordFile}
         googleUser={googleUser}
         onOpenAuth={handleOpenAuth}
         profile={profile}
+        activeProject={
+          activeConversation?.projectId
+            ? projects.find((p) => p.id === activeConversation.projectId) || null
+            : activeProjectId
+            ? projects.find((p) => p.id === activeProjectId) || null
+            : null
+        }
+        onEditProject={(proj) => setProjectModalState({ open: true, project: proj })}
       />
+
+      {projectModalState.open && (
+        <ProjectModal
+          project={projectModalState.project}
+          onSave={handleSaveProject}
+          onDelete={handleDeleteProject}
+          onClose={() => setProjectModalState({ open: false, project: null })}
+        />
+      )}
 
       {modal === 'auth' && (
         <AuthModal

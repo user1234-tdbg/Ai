@@ -1,5 +1,6 @@
 import type {
   Conversation,
+  ProjectFolder,
   StoredFileRecord,
   UserProfile,
 } from '../types/tdbg.ts';
@@ -8,6 +9,7 @@ const KEYS = {
   conversations: 'tdbg_ai_conversations_v1',
   profile: 'tdbg_ai_profile_v1',
   files: 'tdbg_ai_files_v1',
+  projects: 'tdbg_ai_projects_v1',
 };
 
 function todayKey(): string {
@@ -117,6 +119,30 @@ export function loadProfile(): UserProfile {
 export function saveProfile(profile: UserProfile): void {
   try {
     localStorage.setItem(KEYS.profile, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota issues gracefully
+  }
+}
+
+export function loadProjects(): ProjectFolder[] {
+  try {
+    const raw = localStorage.getItem(KEYS.projects);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveProjects(projects: ProjectFolder[]): void {
+  try {
+    const lean = projects.slice(0, 40).map((p) => ({
+      ...p,
+      instructions: (p.instructions || '').slice(0, 4_000),
+      referenceNotes: (p.referenceNotes || '').slice(0, 40_000),
+    }));
+    localStorage.setItem(KEYS.projects, JSON.stringify(lean));
   } catch {
     // Ignore storage quota issues gracefully
   }

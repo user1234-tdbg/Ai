@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Code2,
+  Folder,
+  FolderPlus,
   GitMerge,
   Image as ImageIcon,
   Layers,
@@ -24,7 +26,7 @@ import {
 import { ASSETS } from '../lib/constants.ts';
 import { resolveLang, UI_TEXT } from '../lib/i18n.ts';
 import type { GoogleAccountInfo } from '../lib/auth.ts';
-import type { Conversation, ModelEngineId, UserProfile } from '../types/tdbg.ts';
+import type { Conversation, ModelEngineId, ProjectFolder, UserProfile } from '../types/tdbg.ts';
 
 export type ActiveChatMode = ModelEngineId | 'fusion' | 'reasoning' | 'about';
 
@@ -51,6 +53,12 @@ interface ChatGPTSidebarProps {
   profile: UserProfile;
   onToggleTheme: () => void;
   onSetThemeMode?: (mode: 'system' | 'light' | 'dark') => void;
+  projects?: ProjectFolder[];
+  activeProjectId?: string | null;
+  onSelectProject?: (projectId: string | null) => void;
+  onCreateProject?: () => void;
+  onEditProject?: (project: ProjectFolder) => void;
+  onMoveConversationToProject?: (convId: string, projectId: string | undefined) => void;
 }
 
 type GroupKey = 'today' | 'yesterday' | 'week' | 'month' | 'older';
@@ -126,6 +134,12 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   profile,
   onToggleTheme,
   onSetThemeMode,
+  projects = [],
+  activeProjectId = null,
+  onSelectProject,
+  onCreateProject,
+  onEditProject,
+  onMoveConversationToProject,
 }: ChatGPTSidebarProps) {
   const [menuConvId, setMenuConvId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -136,14 +150,17 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   const t = UI_TEXT[resolveLang(profile.language)];
 
   const { pinnedList, grouped } = useMemo(() => {
-    const pinned = conversations
+    const visible = activeProjectId
+      ? conversations.filter((c) => c.projectId === activeProjectId)
+      : conversations;
+    const pinned = visible
       .filter((c) => c.pinned)
       .sort((a, b) => b.updatedAt - a.updatedAt);
-    const unpinned = conversations
+    const unpinned = visible
       .filter((c) => !c.pinned)
       .sort((a, b) => b.updatedAt - a.updatedAt);
     return { pinnedList: pinned, grouped: groupByDate(unpinned) };
-  }, [conversations]);
+  }, [conversations, activeProjectId]);
 
   useEffect(() => {
     if (!renamingId) return;
@@ -271,6 +288,44 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                     <Pencil className="h-3.5 w-3.5" />
                     Renommer
                   </button>
+                  {onMoveConversationToProject && projects.length > 0 && (
+                    <div className="mt-0.5 border-t border-black/8 pt-1 dark:border-white/8">
+                      <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wide text-[#8E8E8E]">
+                        Dossier
+                      </p>
+                      {conv.projectId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMenuConvId(null);
+                            onMoveConversationToProject(conv.id, undefined);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] text-[#8E8E8E] hover:bg-black/5 dark:hover:bg-white/10"
+                        >
+                          Retirer du dossier
+                        </button>
+                      )}
+                      {projects.map((proj) => (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          onClick={() => {
+                            setMenuConvId(null);
+                            onMoveConversationToProject(conv.id, proj.id);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] hover:bg-black/5 dark:hover:bg-white/10 ${
+                            conv.projectId === proj.id ? 'font-semibold text-[var(--tdbg-accent-link)]' : ''
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: proj.color }}
+                          />
+                          <span className="truncate">{proj.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <div className="my-0.5 border-t border-black/8 dark:border-white/8" />
                   {isConfirmingDelete ? (
                     <div className="flex items-center gap-1 p-0.5">
@@ -464,10 +519,103 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
             })}
           </div>
 
+          {/* Projects / Thematic Folders */}
+          {onCreateProject && (
+            <div className="space-y-0.5 pb-3">
+              <div className="flex items-center justify-between px-2.5 pb-1">
+                <p className="text-[12px] font-semibold text-[#8E8E8E]">Projets / Dossiers</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCreateProject();
+                    onCloseMobile();
+                  }}
+                  title="Créer un projet"
+                  aria-label="Créer un projet"
+                  className="rounded-md p-1 text-[#8E8E8E] hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {projects.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCreateProject();
+                    onCloseMobile();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] text-[#8E8E8E] hover:bg-black/6 hover:text-[#0D0D0D] dark:hover:bg-[#212121] dark:hover:text-white"
+                >
+                  <Folder className="h-3.5 w-3.5 shrink-0" />
+                  <span>Nouveau dossier…</span>
+                </button>
+              ) : (
+                <>
+                  {activeProjectId && onSelectProject && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectProject(null)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-[11.5px] text-[var(--tdbg-accent-link)] hover:bg-black/4 dark:hover:bg-white/6"
+                    >
+                      <span>← Tous les chats</span>
+                    </button>
+                  )}
+                  {projects.map((proj) => {
+                    const isSelected = activeProjectId === proj.id;
+                    const count = conversations.filter((c) => c.projectId === proj.id).length;
+                    return (
+                      <div key={proj.id} className="group/proj flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectProject?.(isSelected ? null : proj.id);
+                            onCloseMobile();
+                          }}
+                          className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors ${
+                            isSelected
+                              ? 'bg-black/6 font-medium text-[#0D0D0D] dark:bg-[#212121] dark:text-white'
+                              : 'text-[#0D0D0D] hover:bg-black/6 dark:text-[#ECECEC] dark:hover:bg-[#212121]'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: proj.color }}
+                          />
+                          <span className="truncate">{proj.name}</span>
+                          {count > 0 && (
+                            <span className="ml-auto text-[10.5px] tabular-nums text-[#8E8E8E]">
+                              {count}
+                            </span>
+                          )}
+                        </button>
+                        {onEditProject && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onEditProject(proj);
+                              onCloseMobile();
+                            }}
+                            title="Modifier le dossier"
+                            aria-label={`Modifier ${proj.name}`}
+                            className="rounded-md p-1 text-[#8E8E8E] opacity-70 hover:bg-black/6 hover:opacity-100 dark:hover:bg-white/10 lg:opacity-0 lg:group-hover/proj:opacity-100"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          )}
+
           {/* Pinned & Date-Grouped Chats */}
           <div>
             {pinnedList.length === 0 && grouped.length === 0 ? (
-              <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">{t.noChats}</p>
+              <p className="px-2.5 py-2 text-xs text-[#8E8E8E]">
+                {activeProjectId ? 'Aucun chat dans ce dossier.' : t.noChats}
+              </p>
             ) : (
               <>
                 {pinnedList.length > 0 && (

@@ -9,9 +9,13 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
+  Folder,
   Globe,
   ImagePlus,
+  LayoutPanelLeft,
+  LineChart,
   Lock,
   Menu,
   Mic,
@@ -19,6 +23,7 @@ import {
   PanelLeft,
   Pencil,
   PenSquare,
+  Printer,
   RotateCcw,
   Share2,
   Sparkles,
@@ -64,6 +69,7 @@ import type {
   Conversation,
   FusionColumnResult,
   ModelEngineId,
+  ProjectFolder,
   StoredFileRecord,
   ThinkingLevel,
   UserProfile,
@@ -84,6 +90,9 @@ import { AboutTdbgGroupView } from './AboutTdbgGroupView.tsx';
 import { TdbgCompanion } from './TdbgCompanion.tsx';
 import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { CanvasEditorModal } from './CanvasEditorModal.tsx';
+import { FunctionPlotter } from './FunctionPlotter.tsx';
+import { exportContentToPdf, exportMarkdownToDocx } from '../lib/documentExport.ts';
 import { compressImageForStorage } from '../lib/imageGallery.ts';
 import type { LiveTranscriptTurn } from '../lib/liveVoice.ts';
 
@@ -97,10 +106,13 @@ interface ChatGPTMainProps {
   onNewChat: () => void;
   onSaveConversation: (conv: Conversation) => void;
   onSaveFeedback?: (convId: string, msgId: string, feedback: 'up' | 'down' | null) => void;
+  onUpdateMessageContent?: (convId: string, msgId: string, updatedContent: string) => void;
   onRecordFile: (record: StoredFileRecord) => void;
   googleUser: GoogleAccountInfo | null;
   onOpenAuth: (mode: 'login' | 'signup') => void;
   profile: UserProfile;
+  activeProject?: ProjectFolder | null;
+  onEditProject?: (project: ProjectFolder) => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -267,6 +279,10 @@ interface ChatMessageListProps {
   onPreviewPhoto: (src: string, name: string) => void;
   onCancelOffline?: (msgId: string) => void;
   onRetryOffline?: (msgId: string) => void;
+  exportingWordId?: string | null;
+  onOpenCanvas?: (msg: ChatMessage) => void;
+  onExportPdf?: (msg: ChatMessage, bodyEl: HTMLElement | null) => void;
+  onExportWord?: (msg: ChatMessage) => void;
   disabled?: boolean;
 }
 
@@ -292,16 +308,21 @@ const ChatMessageList = memo(function ChatMessageList({
   onPreviewPhoto,
   onCancelOffline,
   onRetryOffline,
+  exportingWordId,
+  onOpenCanvas,
+  onExportPdf,
+  onExportWord,
   disabled = false,
 }: ChatMessageListProps) {
   const userTextRefs = useRef<Record<string, HTMLParagraphElement | null>>({});
+  const assistantBodyRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   return (
     <>
       {messages.map((msg, idx) => {
         const isUser = msg.role === 'user';
         return (
-          <article key={msg.id} className={`flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+          <article key={msg.id} className={`tdbg-msg-article flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}>
             {isUser ? (
               <div className="group min-w-0 max-w-[85%] md:max-w-[70%]">
                 {editingId === msg.id ? (
@@ -529,13 +550,16 @@ const ChatMessageList = memo(function ChatMessageList({
                     </div>
                   ) : (
                     <div
+                      ref={(el) => {
+                        assistantBodyRefs.current[msg.id] = el;
+                      }}
                       className={
                         msg.isError
                           ? 'rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-300'
                           : ''
                       }
                     >
-                      <MarkdownRenderer content={msg.content} />
+                      <MarkdownRenderer content={msg.content} sources={msg.sources} />
                     </div>
                   )
                 )}
@@ -622,6 +646,47 @@ const ChatMessageList = memo(function ChatMessageList({
                   >
                     <RotateCcw className="h-4 w-4" />
                   </button>
+                  {!msg.isError && msg.content.trim().length > 0 && (
+                    <>
+                      <span className="mx-0.5 h-3.5 w-px bg-black/10 dark:bg-white/10" aria-hidden="true" />
+                      {onOpenCanvas && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCanvas(msg)}
+                          title="Ouvrir dans l’éditeur côte à côte (Canvas)"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                        >
+                          <LayoutPanelLeft className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">Canvas</span>
+                        </button>
+                      )}
+                      {onExportPdf && (
+                        <button
+                          type="button"
+                          onClick={() => onExportPdf(msg, assistantBodyRefs.current[msg.id] || null)}
+                          title="Exporter en PDF A4"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium hover:bg-black/5 hover:text-[#0D0D0D] dark:hover:bg-white/10 dark:hover:text-white"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">PDF</span>
+                        </button>
+                      )}
+                      {onExportWord && (
+                        <button
+                          type="button"
+                          onClick={() => onExportWord(msg)}
+                          disabled={exportingWordId === msg.id}
+                          title="Exporter en Word (.docx)"
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium hover:bg-black/5 hover:text-[#0D0D0D] disabled:opacity-50 dark:hover:bg-white/10 dark:hover:text-white"
+                        >
+                          <FileDown className="h-3.5 w-3.5" />
+                          <span className="hidden sm:inline">
+                            {exportingWordId === msg.id ? 'Export…' : 'Word'}
+                          </span>
+                        </button>
+                      )}
+                    </>
+                  )}
                   <time
                     dateTime={new Date(msg.createdAt).toISOString()}
                     className="ml-2 text-[11.5px] tabular-nums text-[#8E8E8E]"
@@ -648,10 +713,13 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   onNewChat,
   onSaveConversation,
   onSaveFeedback,
+  onUpdateMessageContent,
   onRecordFile,
   googleUser,
   onOpenAuth,
   profile,
+  activeProject,
+  onEditProject,
 }: ChatGPTMainProps) {
   const [input, setInput] = useState('');
   const [webSearch, setWebSearch] = useState(false);
@@ -685,6 +753,14 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [feedback, setFeedback] = useState<Record<string, 'up' | 'down'>>({});
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<{ src: string; name: string } | null>(null);
+  const [canvasTarget, setCanvasTarget] = useState<{
+    msgId: string;
+    title: string;
+    content: string;
+    sources?: CitationSource[];
+  } | null>(null);
+  const [plotterOpen, setPlotterOpen] = useState(false);
+  const [exportingWordId, setExportingWordId] = useState<string | null>(null);
   const [greetingVariant] = useState<number>(() => Math.floor(Math.random() * 4));
 
   const abortRef = useRef<AbortController | null>(null);
@@ -696,16 +772,20 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const recRef = useRef<any>(null);
   const rafRef = useRef<number | null>(null);
   const scrollRafRef = useRef<number | null>(null);
+  const onScrollRafRef = useRef<number | null>(null);
+  const textareaRafRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const shareTimerRef = useRef<number | null>(null);
   const lastFlushRef = useRef<number>(0);
   const flushTimerRef = useRef<number | null>(null);
   const bufRef = useRef<StreamState | null>(null);
   const stickBottomRef = useRef(true);
+  const showScrollBottomRef = useRef(false);
   const localMessagesRef = useRef<ChatMessage[]>(localMessages);
   const conversationRef = useRef<Conversation | null>(conversation);
   const streamingRef = useRef(streaming);
   const feedbackRef = useRef<Record<string, 'up' | 'down'>>(feedback);
+  const activeProjectRef = useRef<ProjectFolder | null | undefined>(activeProject);
   const drainingQueueRef = useRef(false);
   const voiceSessionRef = useRef<{
     convId: string;
@@ -717,7 +797,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     isFusion: boolean;
   } | null>(null);
   const sendMessageRef = useRef<
-    (textOverride?: string, historyOverride?: ChatMessage[]) => Promise<void>
+    (
+      textOverride?: string,
+      historyOverride?: ChatMessage[],
+      referenceImageOverride?: { dataBase64: string; mimeType: string },
+      forceImageGen?: boolean
+    ) => Promise<void>
   >(async () => {});
   const drainOfflineQueueRef = useRef<() => Promise<void>>(async () => {});
 
@@ -725,6 +810,22 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   conversationRef.current = conversation;
   streamingRef.current = streaming;
   feedbackRef.current = feedback;
+  activeProjectRef.current = activeProject;
+
+  const withProjectContext = useCallback((baseInstructions: string) => {
+    const proj = activeProjectRef.current;
+    if (!proj) return baseInstructions.trim();
+    const parts: string[] = [];
+    if (baseInstructions.trim()) parts.push(baseInstructions.trim());
+    parts.push(`\n[Contexte du projet / dossier « ${proj.name} »]`);
+    if (proj.instructions?.trim()) {
+      parts.push(`Consignes permanentes du dossier : ${proj.instructions.trim()}`);
+    }
+    if (proj.referenceNotes?.trim()) {
+      parts.push(`Documents / notes de référence du dossier :\n${proj.referenceNotes.trim().slice(0, 10000)}`);
+    }
+    return parts.join('\n').trim();
+  }, []);
 
   useEffect(() => {
     if (!streaming) {
@@ -764,11 +865,17 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const el = textareaRef.current;
     if (!el) return;
     if (!input) {
-      el.style.height = '';
+      if (el.style.height !== '') el.style.height = '';
       return;
     }
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 190)}px`;
+    if (textareaRafRef.current !== null) cancelAnimationFrame(textareaRafRef.current);
+    textareaRafRef.current = requestAnimationFrame(() => {
+      textareaRafRef.current = null;
+      const node = textareaRef.current;
+      if (!node) return;
+      node.style.height = 'auto';
+      node.style.height = `${Math.min(node.scrollHeight, 190)}px`;
+    });
   }, [input]);
 
   const scrollBottomNow = useCallback(() => {
@@ -792,6 +899,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       recRef.current?.stop?.();
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      if (onScrollRafRef.current !== null) cancelAnimationFrame(onScrollRafRef.current);
+      if (textareaRafRef.current !== null) cancelAnimationFrame(textareaRafRef.current);
       if (flushTimerRef.current !== null) window.clearTimeout(flushTimerRef.current);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (shareTimerRef.current !== null) window.clearTimeout(shareTimerRef.current);
@@ -803,13 +912,13 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       lastFlushRef.current = performance.now();
-      if (bufRef.current) {
-        setLiveStream({
-          ...bufRef.current,
-          fusionColumns: bufRef.current.fusionColumns
-            ? bufRef.current.fusionColumns.map((c) => ({ ...c }))
-            : undefined,
-        });
+      const buf = bufRef.current;
+      if (buf) {
+        setLiveStream(
+          buf.fusionColumns
+            ? { ...buf, fusionColumns: buf.fusionColumns.map((c) => ({ ...c })) }
+            : { ...buf }
+        );
       }
     });
   };
@@ -818,18 +927,18 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const now = performance.now();
     if (lastFlushRef.current === 0) {
       lastFlushRef.current = now;
-      if (bufRef.current) {
-        setLiveStream({
-          ...bufRef.current,
-          fusionColumns: bufRef.current.fusionColumns
-            ? bufRef.current.fusionColumns.map((c) => ({ ...c }))
-            : undefined,
-        });
+      const buf = bufRef.current;
+      if (buf) {
+        setLiveStream(
+          buf.fusionColumns
+            ? { ...buf, fusionColumns: buf.fusionColumns.map((c) => ({ ...c })) }
+            : { ...buf }
+        );
       }
       return;
     }
     const elapsed = now - lastFlushRef.current;
-    if (elapsed >= 45) {
+    if (elapsed >= 38) {
       commitFlush();
       return;
     }
@@ -837,7 +946,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitFlush();
-      }, Math.max(16, 45 - elapsed));
+      }, Math.max(16, 38 - elapsed));
     }
   };
 
@@ -1012,6 +1121,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             ? 'auto'
             : effectiveMode,
         isFusion: effectiveMode === 'fusion',
+        projectId: conversationRef.current?.projectId || activeProjectRef.current?.id,
         messages: msgs,
       });
     };
@@ -1138,7 +1248,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             prompt: promptText,
             useWebSearch: effectiveWebSearch,
             language: profile.language,
-            customInstructions: profile.customInstructions,
+            customInstructions: withProjectContext(profile.customInstructions || ''),
             attachments: filesToSend.map((f) => ({
               name: f.name,
               mimeType: f.mimeType,
@@ -1238,7 +1348,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           autoWebSearch: profile.autoWebSearch !== false,
           autoFallback: profile.autoFallback,
           language: profile.language,
-          customInstructions: `${profile.customInstructions || ''}${traitNote}`.trim(),
+          customInstructions: withProjectContext(`${profile.customInstructions || ''}${traitNote}`),
           memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
           messages: cleanApiMessages.length > 0 ? cleanApiMessages : [{ role: 'user', content: promptText }],
           attachments: filesToSend.map((f) => ({
@@ -1548,7 +1658,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 autoWebSearch: profile.autoWebSearch !== false,
                 autoFallback: profile.autoFallback,
                 language: profile.language,
-                customInstructions: profile.customInstructions,
+                customInstructions: withProjectContext(profile.customInstructions || ''),
                 memoryFacts: profile.memoryEnabled ? profile.memoryFacts.map((f) => f.content) : [],
                 messages: apiMessages,
                 attachments: (item.smallAttachments || []).map((f) => ({
@@ -1738,6 +1848,67 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
   const handleCancelEdit = useCallback(() => {
     setEditingId(null);
+  }, []);
+
+  const handleEditImage = useCallback(async (editPrompt: string, currentImageUrl: string) => {
+    try {
+      const ref = await imageUrlToPngBase64(currentImageUrl);
+      void sendMessageRef.current(editPrompt, localMessagesRef.current, ref, true);
+    } catch {
+      void sendMessageRef.current(editPrompt, localMessagesRef.current, undefined, true);
+    }
+  }, []);
+
+  const handlePreviewPhoto = useCallback((src: string, name: string) => {
+    setPreviewPhoto({ src, name });
+  }, []);
+
+  const handleOpenCanvas = useCallback((msg: ChatMessage) => {
+    const docTitle =
+      conversationRef.current?.title ||
+      msg.content.slice(0, 48).replace(/[#*`]/g, '').trim() ||
+      'Document TDBG AI';
+    setCanvasTarget({
+      msgId: msg.id,
+      title: docTitle,
+      content: msg.content,
+      sources: msg.sources,
+    });
+  }, []);
+
+  const handleExportPdf = useCallback((msg: ChatMessage, bodyEl: HTMLElement | null) => {
+    const docTitle =
+      conversationRef.current?.title ||
+      msg.content.slice(0, 48).replace(/[#*`]/g, '').trim() ||
+      'Document TDBG AI';
+    exportContentToPdf(docTitle, msg.content, bodyEl);
+  }, []);
+
+  const handleExportWord = useCallback((msg: ChatMessage) => {
+    const docTitle =
+      conversationRef.current?.title ||
+      msg.content.slice(0, 48).replace(/[#*`]/g, '').trim() ||
+      'Document TDBG AI';
+    setExportingWordId(msg.id);
+    void exportMarkdownToDocx(docTitle, msg.content).finally(() => {
+      setExportingWordId((cur) => (cur === msg.id ? null : cur));
+    });
+  }, []);
+
+  const handleScrollPane = useCallback(() => {
+    if (onScrollRafRef.current !== null) return;
+    onScrollRafRef.current = requestAnimationFrame(() => {
+      onScrollRafRef.current = null;
+      const el = scrollRef.current;
+      if (!el) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      stickBottomRef.current = distanceFromBottom < 110;
+      const shouldShow = distanceFromBottom > 60;
+      if (showScrollBottomRef.current !== shouldShow) {
+        showScrollBottomRef.current = shouldShow;
+        setShowScrollBottom(shouldShow);
+      }
+    });
   }, []);
 
   const handleEditSubmit = useCallback((idx: number, raw: string) => {
@@ -2463,10 +2634,35 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               </>
             )}
           </div>
+
+          {activeProject && (
+            <button
+              type="button"
+              onClick={() => onEditProject?.(activeProject)}
+              title={`Dossier actif : ${activeProject.name} (cliquer pour modifier les consignes et références)`}
+              className="ml-1 hidden max-w-[160px] items-center gap-1.5 rounded-full border border-black/10 px-2.5 py-1 text-[12px] font-medium text-[#4D4D4D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#C4C4C4] dark:hover:bg-[#2F2F2F] sm:inline-flex"
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{ backgroundColor: activeProject.color || '#2563EB' }}
+              />
+              <Folder className="h-3.5 w-3.5 shrink-0 opacity-70" />
+              <span className="truncate">{activeProject.name}</span>
+            </button>
+          )}
         </div>
 
         {/* Right Header Actions (exact ChatGPT logged-out Se connecter / S'inscrire buttons) */}
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPlotterOpen(true)}
+            title="Ouvrir le traceur de courbes mathématiques interactif"
+            className="inline-flex items-center gap-1.5 rounded-full border border-black/10 px-2.5 py-1.5 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
+          >
+            <LineChart className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Courbe</span>
+          </button>
           <PWAInstallButton />
           {activeMode !== 'about' && shareMessages.length > 0 && (
             <button
@@ -2567,13 +2763,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           <div className="relative flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col overflow-x-hidden">
             <div
               ref={scrollRef}
-              onScroll={() => {
-                const el = scrollRef.current;
-                if (!el) return;
-                const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-                stickBottomRef.current = distanceFromBottom < 110;
-                setShowScrollBottom(distanceFromBottom > 60);
-              }}
+              onScroll={handleScrollPane}
               className="tdbg-scroll-pane w-full max-w-full flex-1 overflow-x-hidden overflow-y-auto px-4 pb-[215px] pt-4 sm:px-6"
             >
               <div className="mx-auto w-full min-w-0 max-w-[768px] space-y-6">
@@ -2595,17 +2785,14 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                   onToggleFeedback={handleToggleFeedback}
                   onSpeak={handleSpeak}
                   onRegenerate={handleRegenerate}
-                  onEditImage={async (editPrompt, currentImageUrl) => {
-                    try {
-                      const ref = await imageUrlToPngBase64(currentImageUrl);
-                      void sendMessage(editPrompt, localMessages, ref, true);
-                    } catch {
-                      void sendMessage(editPrompt, localMessages, undefined, true);
-                    }
-                  }}
-                  onPreviewPhoto={(src, name) => setPreviewPhoto({ src, name })}
+                  onEditImage={handleEditImage}
+                  onPreviewPhoto={handlePreviewPhoto}
                   onCancelOffline={handleCancelOfflineMessage}
                   onRetryOffline={handleRetryOfflineMessage}
+                  exportingWordId={exportingWordId}
+                  onOpenCanvas={handleOpenCanvas}
+                  onExportPdf={handleExportPdf}
+                  onExportWord={handleExportWord}
                   disabled={streaming}
                 />
 
@@ -2659,7 +2846,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
                     {liveStream.content ? (
                       <div>
-                        <MarkdownRenderer content={liveStream.content} />
+                        <MarkdownRenderer content={liveStream.content} sources={liveStream.sources} />
                         <span className="gpt-cursor" aria-hidden="true" />
                       </div>
                     ) : !liveStream.isCreatingImage ? (
@@ -2769,6 +2956,40 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               <Download className="h-4 w-4" />
               Télécharger
             </button>
+          </div>
+        </div>
+      )}
+
+      {canvasTarget && (
+        <CanvasEditorModal
+          title={canvasTarget.title}
+          initialContent={canvasTarget.content}
+          language={profile.language}
+          sources={canvasTarget.sources}
+          onSaveToMessage={(updatedContent) => {
+            setLocalMessages((prev) =>
+              prev.map((m) => (m.id === canvasTarget.msgId ? { ...m, content: updatedContent } : m))
+            );
+            const convId = conversationRef.current?.id;
+            if (convId && onUpdateMessageContent) {
+              onUpdateMessageContent(convId, canvasTarget.msgId, updatedContent);
+            }
+            setCanvasTarget((cur) => (cur ? { ...cur, content: updatedContent } : null));
+          }}
+          onClose={() => setCanvasTarget(null)}
+        />
+      )}
+
+      {plotterOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/55 p-3 backdrop-blur-[2px] sm:p-6"
+          onClick={() => setPlotterOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Traceur de courbes mathématiques interactif"
+        >
+          <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
+            <FunctionPlotter onClose={() => setPlotterOpen(false)} />
           </div>
         </div>
       )}

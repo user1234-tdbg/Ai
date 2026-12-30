@@ -96,7 +96,18 @@ export interface Conversation {
   mode: ModelEngineId;
   isFusion?: boolean;
   pinned?: boolean;
+  projectId?: string;
   messages: ChatMessage[];
+}
+
+export interface ProjectFolder {
+  id: string;
+  name: string;
+  color: string;
+  instructions: string;
+  referenceNotes: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface MemoryFact {

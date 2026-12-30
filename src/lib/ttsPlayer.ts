@@ -7,6 +7,7 @@
  */
 
 export interface SpeakCallbacks {
+  rate?: number;
   onStart?: () => void;
   onEnd?: () => void;
   onError?: (message: string) => void;
@@ -264,7 +265,10 @@ export function speakFullText(
     if (activeToken !== token || idx >= chunks.length) return;
     const utterance = new SpeechSynthesisUtterance(chunks[idx]);
     utterance.lang = targetLang;
-    utterance.rate = 1.04;
+    const desiredRate = typeof callbacks.rate === 'number' && Number.isFinite(callbacks.rate)
+      ? Math.max(0.75, Math.min(1.8, callbacks.rate))
+      : 1.04;
+    utterance.rate = desiredRate;
     utterance.pitch = 1.0;
     if (chosenVoice) utterance.voice = chosenVoice;
 

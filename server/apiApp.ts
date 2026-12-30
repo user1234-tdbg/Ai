@@ -151,6 +151,112 @@ function apiRateLimit(req: Request, res: Response, next: NextFunction) {
 
 app.use('/api', apiOriginGuard, apiRateLimit);
 
+// Server-side daily quota tracker (zero-trust: never trusts a client-supplied plan field)
+type QuotaPlan = 'free' | 'plus' | 'pro';
+interface QuotaEntry {
+  day: string;
+  messages: number;
+  images: number;
+}
+const quotaStore = new Map<string, QuotaEntry>();
+const MAX_QUOTA_KEYS = 20_000;
+
+function envPositiveInt(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback;
+}
+
+function getQuotaLimits(plan: QuotaPlan): { messages: number; images: number } {
+  if (plan === 'pro') {
+    return {
+      messages: envPositiveInt('TDBG_PRO_DAILY_MESSAGES', 2000),
+      images: envPositiveInt('TDBG_PRO_DAILY_IMAGES', 200),
+    };
+  }
+  if (plan === 'plus') {
+    return {
+      messages: envPositiveInt('TDBG_PLUS_DAILY_MESSAGES', 500),
+      images: envPositiveInt('TDBG_PLUS_DAILY_IMAGES', 60),
+    };
+  }
+  return {
+    messages: envPositiveInt('TDBG_FREE_DAILY_MESSAGES', 120),
+    images: envPositiveInt('TDBG_FREE_DAILY_IMAGES', 15),
+  };
+}
+
+function getUtcDayKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function getNextUtcMidnightIso(): string {
+  const d = new Date();
+  d.setUTCHours(24, 0, 0, 0);
+  return d.toISOString();
+}
+
+function getQuotaKey(req: Request): string {
+  const ip = req.ip || req.socket.remoteAddress || 'local';
+  return `ip:${ip}`;
+}
+
+function getOrResetQuota(key: string): QuotaEntry {
+  const today = getUtcDayKey();
+  const existing = quotaStore.get(key);
+  if (existing && existing.day === today) return existing;
+  if (quotaStore.size >= MAX_QUOTA_KEYS && !quotaStore.has(key)) {
+    const oldest = quotaStore.keys().next().value;
+    if (oldest !== undefined) quotaStore.delete(oldest);
+  }
+  const fresh: QuotaEntry = { day: today, messages: 0, images: 0 };
+  quotaStore.set(key, fresh);
+  return fresh;
+}
+
+function enforceDailyQuota(kind: 'message' | 'image') {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const plan: QuotaPlan = 'free';
+    const limits = getQuotaLimits(plan);
+    const key = getQuotaKey(req);
+    const entry = getOrResetQuota(key);
+    const used = kind === 'image' ? entry.images : entry.messages;
+    const limit = kind === 'image' ? limits.images : limits.messages;
+
+    res.setHeader('X-TDBG-Plan', plan);
+    res.setHeader('X-TDBG-Quota-Remaining', String(Math.max(0, limit - used)));
+
+    if (used >= limit) {
+      return res.status(429).json({
+        error:
+          kind === 'image'
+            ? `Quota quotidien d’images atteint (${limit}/${limit}). Réessayez demain ou passez à une offre supérieure.`
+            : `Quota quotidien de messages atteint (${limit}/${limit}). Réessayez demain ou passez à une offre supérieure.`,
+        code: 'QUOTA_EXCEEDED',
+        resetsAt: getNextUtcMidnightIso(),
+      });
+    }
+
+    if (kind === 'image') entry.images += 1;
+    else entry.messages += 1;
+    res.setHeader('X-TDBG-Quota-Remaining', String(Math.max(0, limit - (used + 1))));
+    next();
+  };
+}
+
+app.get('/api/usage', (req: Request, res: Response) => {
+  const plan: QuotaPlan = 'free';
+  const limits = getQuotaLimits(plan);
+  const entry = getOrResetQuota(getQuotaKey(req));
+  res.json({
+    plan,
+    messagesUsed: entry.messages,
+    messagesLimit: limits.messages,
+    imagesUsed: entry.images,
+    imagesLimit: limits.images,
+    resetsAt: getNextUtcMidnightIso(),
+  });
+});
+
 function writeSSE(res: Response, event: string, data: unknown) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   (res as Response & { flush?: () => void }).flush?.();
@@ -448,7 +554,7 @@ app.post('/api/files/extract', async (req, res) => {
 });
 
 // Main SSE streaming chat endpoint
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', enforceDailyQuota('message'), async (req, res) => {
   const {
     modelId = 'auto',
     thinkingLevel = 'minimal',
@@ -631,7 +737,7 @@ app.post('/api/chat', async (req, res) => {
 });
 
 // MODE FUSION: Parallel multi-engine / multi-perspective execution + real synthesis
-app.post('/api/fusion', async (req, res) => {
+app.post('/api/fusion', enforceDailyQuota('message'), async (req, res) => {
   const {
     prompt = '',
     attachments: rawAttachments,
@@ -1432,7 +1538,7 @@ async function generateHyperRealisticImage(
 }
 
 // TDBG OMNI: Dual-engine image generator (Normal fast illustration / Hyper réaliste HD photo)
-app.post('/api/omni/image', async (req, res) => {
+app.post('/api/omni/image', enforceDailyQuota('image'), async (req, res) => {
   try {
     const {
       prompt = '',
