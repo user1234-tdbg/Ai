@@ -2657,11 +2657,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           <button
             type="button"
             onClick={() => setPlotterOpen(true)}
-            title="Ouvrir le traceur de courbes mathématiques interactif"
+            title="Traceur de courbes & Calculatrice scientifique (Maths, Physique, Chimie)"
             className="inline-flex items-center gap-1.5 rounded-full border border-black/10 px-2.5 py-1.5 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
           >
             <LineChart className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Courbe</span>
+            <span className="hidden sm:inline">Courbe &amp; Calc</span>
           </button>
           <PWAInstallButton />
           {activeMode !== 'about' && shareMessages.length > 0 && (

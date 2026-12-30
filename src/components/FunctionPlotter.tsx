@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Download, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Calculator, Download, LineChart, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ScientificCalculator } from './ScientificCalculator.tsx';
 
 /**
  * Safe recursive-descent mathematical expression evaluator (ZERO eval / ZERO new Function).
@@ -254,6 +255,7 @@ export function FunctionPlotter({
   const [expressions, setExpressions] = useState<string[]>(() =>
     initialExpressions.length > 0 ? initialExpressions.slice(0, 4) : ['x^2 - 2*x - 3']
   );
+  const [activeTab, setActiveTab] = useState<'plot' | 'calc'>('plot');
   const [xRange, setXRange] = useState(10); // [-xRange, xRange]
   const [hoverX, setHoverX] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -408,50 +410,85 @@ export function FunctionPlotter({
   }, [hoverX, compiled]);
 
   return (
-    <div className="my-3 w-full min-w-0 max-w-full rounded-2xl border border-black/10 bg-white p-3.5 text-[#0D0D0D] shadow-sm dark:border-white/12 dark:bg-[#1B1B1B] dark:text-[#ECECEC]">
+    <div className={`my-3 w-full min-w-0 max-w-full rounded-2xl border border-black/10 bg-white p-3.5 text-[#0D0D0D] shadow-sm dark:border-white/12 dark:bg-[#1B1B1B] dark:text-[#ECECEC] ${!compact ? 'max-h-[90vh] overflow-y-auto' : ''}`}>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-[13px] font-semibold">Traceur de courbes TDBG</p>
-          <p className="text-[11px] text-[#8E8E8E]">Survolez le graphique pour lire (x, f(x)) et f&apos;(x)</p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!compact ? (
+            <div className="inline-flex rounded-xl border border-black/10 bg-black/[0.03] p-0.5 dark:border-white/12 dark:bg-white/[0.05]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('plot')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                  activeTab === 'plot'
+                    ? 'bg-white text-[#0D0D0D] shadow-xs dark:bg-[#2F2F2F] dark:text-white'
+                    : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#A4A4A4] dark:hover:text-white'
+                }`}
+              >
+                <LineChart className="h-3.5 w-3.5" />
+                <span>Traceur de courbes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('calc')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-semibold transition-colors ${
+                  activeTab === 'calc'
+                    ? 'bg-white text-[#0D0D0D] shadow-xs dark:bg-[#2F2F2F] dark:text-white'
+                    : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#A4A4A4] dark:hover:text-white'
+                }`}
+              >
+                <Calculator className="h-3.5 w-3.5" />
+                <span>Calculatrice scientifique</span>
+              </button>
+            </div>
+          ) : (
+            <div>
+              <p className="text-[13px] font-semibold">Traceur de courbes TDBG</p>
+              <p className="text-[11px] text-[#8E8E8E]">Survolez le graphique pour lire (x, f(x)) et f&apos;(x)</p>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setXRange((r) => Math.max(2, Number((r * 0.65).toFixed(1))))}
-            title="Zoom avant"
-            className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
-          >
-            <ZoomIn className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setXRange((r) => Math.min(100, Number((r * 1.5).toFixed(1))))}
-            title="Zoom arrière"
-            className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
-          >
-            <ZoomOut className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setXRange(10)}
-            title="Réinitialiser le zoom"
-            className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
-          >
-            <RotateCcw className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleDownloadSvg}
-            title="Télécharger la courbe (SVG)"
-            className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
-          >
-            <Download className="h-4 w-4" />
-          </button>
+          {activeTab === 'plot' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setXRange((r) => Math.max(2, Number((r * 0.65).toFixed(1))))}
+                title="Zoom avant"
+                className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setXRange((r) => Math.min(100, Number((r * 1.5).toFixed(1))))}
+                title="Zoom arrière"
+                className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setXRange(10)}
+                title="Réinitialiser le zoom"
+                className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+              >
+                <RotateCcw className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadSvg}
+                title="Télécharger la courbe (SVG)"
+                className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
+              >
+                <Download className="h-4 w-4" />
+              </button>
+            </>
+          )}
           {onClose && (
             <button
               type="button"
               onClick={onClose}
-              aria-label="Fermer le traceur"
+              aria-label="Fermer"
               className="rounded-lg p-1.5 text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10"
             >
               <X className="h-4 w-4" />
@@ -460,6 +497,18 @@ export function FunctionPlotter({
         </div>
       </div>
 
+      {!compact && activeTab === 'calc' ? (
+        <ScientificCalculator
+          onSendToPlotter={(newExpr) => {
+            setExpressions((prev) => {
+              const cleaned = prev.filter((p) => p.trim() && p.trim() !== newExpr);
+              return [newExpr, ...cleaned].slice(0, 4);
+            });
+            setActiveTab('plot');
+          }}
+        />
+      ) : (
+        <>
       {/* Expression inputs */}
       <div className="mb-2.5 space-y-1.5">
         {expressions.map((expr, idx) => {
@@ -657,6 +706,8 @@ export function FunctionPlotter({
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }
