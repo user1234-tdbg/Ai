@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fr" class="dark">
+<html lang="fr">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
@@ -8,6 +8,27 @@
     <meta http-equiv="Expires" content="0" />
     <title>TDBG AI — Assistant IA Universel</title>
     <meta name="theme-color" content="#212121" />
+    <script>
+      (function () {
+        try {
+          var mode = 'system';
+          var migrated = localStorage.getItem('tdbg_theme_system_default_v1');
+          if (migrated) {
+            var raw = localStorage.getItem('tdbg_ai_profile_v1');
+            if (raw) {
+              var parsed = JSON.parse(raw);
+              if (parsed && (parsed.themeMode === 'system' || parsed.themeMode === 'light' || parsed.themeMode === 'dark')) {
+                mode = parsed.themeMode;
+              }
+            }
+          }
+          var isDark = mode === 'dark' || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+          document.documentElement.classList.toggle('dark', isDark);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#212121' : '#FFFFFF');
+        } catch (e) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />

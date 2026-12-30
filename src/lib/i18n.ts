@@ -79,7 +79,7 @@ export const UI_TEXT = {
     s: {
       saved: 'Enregistré',
       appearance: 'Apparence',
-      appearanceDesc: 'Thème clair, sombre ou système',
+      appearanceDesc: 'Thème système, clair ou sombre',
       themeSystem: 'Système',
       themeDark: 'Sombre',
       themeLight: 'Clair',
@@ -242,7 +242,7 @@ export const UI_TEXT = {
     s: {
       saved: 'Saved',
       appearance: 'Appearance',
-      appearanceDesc: 'Light, dark, or system theme',
+      appearanceDesc: 'System, light, or dark theme',
       themeSystem: 'System',
       themeDark: 'Dark',
       themeLight: 'Light',
@@ -405,7 +405,7 @@ export const UI_TEXT = {
     s: {
       saved: 'Guardado',
       appearance: 'Apariencia',
-      appearanceDesc: 'Tema claro, oscuro o del sistema',
+      appearanceDesc: 'Tema del sistema, claro u oscuro',
       themeSystem: 'Sistema',
       themeDark: 'Oscuro',
       themeLight: 'Claro',

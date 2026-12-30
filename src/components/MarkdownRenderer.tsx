@@ -77,7 +77,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-black/10 bg-[#171717] text-[#ECECEC] dark:border-white/10">
+    <div className="my-3 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-black/10 bg-[#171717] text-[#ECECEC] dark:border-white/10">
       <div className="flex flex-wrap items-center justify-between gap-2 bg-[#2F2F2F] px-3.5 py-2 text-xs text-[#B4B4B4]">
         <span className="font-mono">{language || 'code'}</span>
         <div className="flex items-center gap-1">
@@ -124,7 +124,7 @@ function CodeBlock({ language, children }: CodeBlockProps) {
           />
         </div>
       ) : (
-        <pre className="tdbg-code-pre overflow-x-auto p-4 text-[14px] leading-[1.6] font-mono">
+        <pre className="tdbg-code-pre max-w-full overflow-x-auto p-4 text-[14px] leading-[1.6] font-mono">
           <code>{children}</code>
         </pre>
       )}
@@ -560,7 +560,7 @@ const REHYPE_PLUGINS: Array<any> = [
 const MARKDOWN_COMPONENTS: Components = {
   table({ children }) {
     return (
-      <div className="my-4 w-full overflow-x-auto rounded-xl border border-black/10 bg-white dark:border-white/12 dark:bg-[#1E1E1E]">
+      <div className="tdbg-table-wrap my-4 w-full min-w-0 max-w-full overflow-x-auto rounded-xl border border-black/10 bg-white dark:border-white/12 dark:bg-[#1E1E1E]">
         <table className="tdbg-table">{children}</table>
       </div>
     );
@@ -606,7 +606,7 @@ const MARKDOWN_COMPONENTS: Components = {
     }
     return (
       <code
-        className="rounded-md bg-black/8 px-1.5 py-0.5 text-[0.875em] font-mono text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
+        className="rounded-md bg-black/8 px-1.5 py-0.5 text-[0.875em] font-mono [overflow-wrap:anywhere] text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
         {...props}
       >
         {children}
@@ -773,7 +773,7 @@ export const MathText = memo(function MathText({
           return (
             <span
               key={node.key}
-              className="block my-2 overflow-x-auto"
+              className="my-2 block w-full max-w-full overflow-x-auto overscroll-x-contain"
               dangerouslySetInnerHTML={{ __html: node.value }}
             />
           );

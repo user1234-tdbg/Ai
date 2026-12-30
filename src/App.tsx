@@ -150,7 +150,7 @@ export default function App() {
 
   // Sync dark/light/system class and browser theme-color
   useEffect(() => {
-    const mode = profile.themeMode || profile.theme || 'dark';
+    const mode = profile.themeMode || 'system';
     const media = typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)')
       : null;
@@ -303,7 +303,10 @@ export default function App() {
           setProfile((prev) => ({
             ...prev,
             language: cloudPrefs.language ?? prev.language,
-            theme: cloudPrefs.theme ?? prev.theme,
+            theme:
+              (prev.themeMode || 'system') === 'system'
+                ? prev.theme
+                : (cloudPrefs.theme ?? prev.theme),
             customInstructions: cloudPrefs.customInstructions ?? prev.customInstructions,
             memoryEnabled: cloudPrefs.memoryEnabled ?? prev.memoryEnabled,
             memoryFacts: cloudPrefs.memoryFacts ?? prev.memoryFacts,
@@ -654,10 +657,30 @@ export default function App() {
     }
   }, []);
 
+  const handleSetThemeMode = useCallback((mode: 'system' | 'light' | 'dark') => {
+    setProfile((prev) => {
+      const resolvedTheme: 'dark' | 'light' =
+        mode === 'system'
+          ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : mode;
+      return { ...prev, themeMode: mode, theme: resolvedTheme };
+    });
+  }, []);
+
   const handleToggleTheme = useCallback(() => {
     setProfile((prev) => {
-      const next: 'dark' | 'light' = prev.theme === 'dark' ? 'light' : 'dark';
-      return { ...prev, theme: next, themeMode: next };
+      const current = prev.themeMode || 'system';
+      const next: 'system' | 'light' | 'dark' =
+        current === 'system' ? 'light' : current === 'light' ? 'dark' : 'system';
+      const resolvedTheme: 'dark' | 'light' =
+        next === 'system'
+          ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+          : next;
+      return { ...prev, themeMode: next, theme: resolvedTheme };
     });
   }, []);
 
@@ -794,7 +817,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
+    <div className="flex h-dvh w-full max-w-full overflow-hidden overflow-x-hidden bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
       <StartupSplash onDone={handleSplashDone} />
       <OfflineIndicator />
       <ChatGPTSidebar
@@ -819,6 +842,7 @@ export default function App() {
         googleUser={googleUser}
         profile={profile}
         onToggleTheme={handleToggleTheme}
+        onSetThemeMode={handleSetThemeMode}
       />
 
       <ChatGPTMain

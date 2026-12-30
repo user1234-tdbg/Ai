@@ -45,7 +45,7 @@ export function SharedChatView({
   };
 
   return (
-    <div className="flex min-h-dvh flex-col bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
+    <div className="flex min-h-dvh w-full max-w-full flex-col overflow-x-hidden bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]">
       <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-black/8 bg-white/90 px-4 backdrop-blur-sm dark:border-white/10 dark:bg-[#212121]/90">
         <button
           type="button"
@@ -80,7 +80,7 @@ export function SharedChatView({
         )}
       </header>
 
-      <main className="mx-auto w-full max-w-[768px] flex-1 px-4 py-8">
+      <main className="mx-auto w-full min-w-0 max-w-[768px] flex-1 overflow-x-hidden px-4 py-8">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-24 text-[#8E8E8E]">
             <Loader2 className="h-7 w-7 animate-spin text-[#10A37F]" />
@@ -120,14 +120,14 @@ export function SharedChatView({
                 return (
                   <article
                     key={msg.id}
-                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                    className={`flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     {isUser ? (
-                      <div className="max-w-[82%] rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-[1.5] dark:bg-[#303030]">
-                        <p className="whitespace-pre-wrap break-words"><MathText text={msg.content} /></p>
+                      <div className="min-w-0 max-w-[85%] overflow-hidden rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-[1.5] dark:bg-[#303030]">
+                        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"><MathText text={msg.content} /></p>
                       </div>
                     ) : (
-                      <div className="w-full">
+                      <div className="w-full min-w-0 max-w-full">
                         {msg.imageDataUrl && (
                           <GeneratedImageCard
                             imageDataUrl={msg.imageDataUrl}
@@ -140,7 +140,7 @@ export function SharedChatView({
                             !/^(?:TDBG OMNI|Image générée|Illustration)/i.test(
                               msg.content.trim()
                             ))) && <MarkdownRenderer content={msg.content} />}
-                        <div className="mt-2 flex items-center gap-2 text-[11.5px] text-[#8E8E8E]">
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-[#8E8E8E]">
                           <button
                             type="button"
                             onClick={() => handleToggleSpeak(msg.id, msg.content)}

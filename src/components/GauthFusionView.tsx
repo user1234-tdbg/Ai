@@ -741,7 +741,7 @@ export const GauthFusionView = memo(function GauthFusionView({
   const hasResult = Boolean(solution || messages.length > 0);
 
   return (
-    <div className="flex flex-1 flex-col overflow-y-auto px-4 pb-8 pt-2">
+    <div className="tdbg-scroll-pane flex w-full max-w-full flex-1 flex-col overflow-x-hidden overflow-y-auto px-4 pb-8 pt-2">
       <div className="mx-auto w-full max-w-[820px]">
         {/* ASTRA.2.0 Header + Tab Switcher */}
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

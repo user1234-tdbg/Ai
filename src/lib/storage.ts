@@ -14,6 +14,13 @@ function todayKey(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function resolveSystemTheme(): 'dark' | 'light' {
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 export function getDefaultProfile(): UserProfile {
   return {
     name: 'Utilisateur TDBG',
@@ -22,8 +29,8 @@ export function getDefaultProfile(): UserProfile {
     plan: 'free',
     language: 'fr',
     spokenLanguage: 'auto',
-    theme: 'dark',
-    themeMode: 'dark',
+    theme: resolveSystemTheme(),
+    themeMode: 'system',
     accentColor: 'default',
     voiceName: 'Zephyr',
     voiceWebSearch: true,
@@ -83,6 +90,13 @@ export function loadProfile(): UserProfile {
       }
       merged.defaultStyle = 'detailed';
       localStorage.setItem(fastDeepMigrationKey, '1');
+      migrated = true;
+    }
+    const systemThemeMigrationKey = 'tdbg_theme_system_default_v1';
+    if (!localStorage.getItem(systemThemeMigrationKey)) {
+      merged.themeMode = 'system';
+      merged.theme = resolveSystemTheme();
+      localStorage.setItem(systemThemeMigrationKey, '1');
       migrated = true;
     }
     if (migrated) {

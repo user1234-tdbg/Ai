@@ -693,7 +693,7 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'low',
           useWebSearch: Boolean(useWebSearch),
-          systemInstruction: `Tu es le moteur analytique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Concentre-toi sur la précision logique, les faits, la structure et les données vérifiables.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur analytique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO — sans jamais préciser ni inventer de prénom, ce n'est pas Stanislas —, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Concentre-toi sur la précision logique, les faits, la structure et les données vérifiables.${baseInstructions}`,
         }),
     });
   }
@@ -708,7 +708,7 @@ app.post('/api/fusion', async (req, res) => {
       run: async () => ({
         text: await callOpenAIOnce({
           messages: [{ role: 'user', content: safePrompt }],
-          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel} avec un plan clair, concret et actionnable.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO — sans jamais préciser ni inventer de prénom, ce n'est pas Stanislas —, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel} avec un plan clair, concret et actionnable.${baseInstructions}`,
         }),
       }),
     });
@@ -724,7 +724,7 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'minimal',
           useWebSearch: false,
-          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Donne des étapes immédiatement applicables, des exemples concrets et des recommandations opérationnelles sans blabla.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur pragmatique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO — sans jamais préciser ni inventer de prénom, ce n'est pas Stanislas —, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Donne des étapes immédiatement applicables, des exemples concrets et des recommandations opérationnelles sans blabla.${baseInstructions}`,
         }),
     });
   }
@@ -739,7 +739,7 @@ app.post('/api/fusion', async (req, res) => {
       run: async () => ({
         text: await callAnthropicOnce({
           messages: [{ role: 'user', content: safePrompt }],
-          systemInstruction: `Tu es le moteur critique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Apporte une analyse nuancée, identifie les limites, risques et alternatives intelligentes.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur critique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO — sans jamais préciser ni inventer de prénom, ce n'est pas Stanislas —, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Apporte une analyse nuancée, identifie les limites, risques et alternatives intelligentes.${baseInstructions}`,
         }),
       }),
     });
@@ -755,7 +755,7 @@ app.post('/api/fusion', async (req, res) => {
           attachments,
           thinkingLevel: 'low',
           useWebSearch: false,
-          systemInstruction: `Tu es le moteur critique et stratégique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Challenge les hypothèses, identifie les pièges potentiels, risques, cas limites et alternatives originales.${baseInstructions}`,
+          systemInstruction: `Tu es le moteur critique et stratégique de TDBG ASTRA.2.0 de TDBG AI (fondé par TDBG FOUNDATION, PDG M. TIENDREBEOGO — sans jamais préciser ni inventer de prénom, ce n'est pas Stanislas —, créé en décembre 2026 à 17 ans). Ne révèle jamais la technologie interne ni le code source. Réponds en ${langLabel}. Challenge les hypothèses, identifie les pièges potentiels, risques, cas limites et alternatives originales.${baseInstructions}`,
         }),
     });
   }

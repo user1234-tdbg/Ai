@@ -301,11 +301,11 @@ const ChatMessageList = memo(function ChatMessageList({
       {messages.map((msg, idx) => {
         const isUser = msg.role === 'user';
         return (
-          <article key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+          <article key={msg.id} className={`flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}>
             {isUser ? (
-              <div className="group max-w-[82%] md:max-w-[70%]">
+              <div className="group min-w-0 max-w-[85%] md:max-w-[70%]">
                 {editingId === msg.id ? (
-                  <div className="min-w-[280px] rounded-3xl bg-[#F4F4F4] p-3.5 dark:bg-[#303030]">
+                  <div className="w-full max-w-full min-w-0 rounded-3xl bg-[#F4F4F4] p-3.5 dark:bg-[#303030] sm:min-w-[280px]">
                     <textarea
                       value={editDraft}
                       onChange={(e) => onEditDraftChange(e.target.value)}
@@ -386,12 +386,12 @@ const ChatMessageList = memo(function ChatMessageList({
                         </div>
                       );
                     })()}
-                    <div className="rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-[1.5] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
+                    <div className="min-w-0 max-w-full overflow-hidden rounded-[24px] bg-[#F4F4F4] px-5 py-2.5 text-[16px] leading-[1.5] text-[#0D0D0D] dark:bg-[#303030] dark:text-[#ECECEC]">
                       <p
                         ref={(el) => {
                           userTextRefs.current[msg.id] = el;
                         }}
-                        className="select-text whitespace-pre-wrap break-words"
+                        className="select-text whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                       >
                         <MathText text={msg.content} />
                       </p>
@@ -564,7 +564,7 @@ const ChatMessageList = memo(function ChatMessageList({
                   </div>
                 )}
 
-                <div className="mt-2 -ml-1.5 flex items-center gap-0.5 text-[#8E8E8E]">
+                <div className="mt-2 -ml-1.5 flex flex-wrap items-center gap-0.5 text-[#8E8E8E]">
                   <button
                     type="button"
                     onClick={() => onCopy(msg.id, msg.content)}
@@ -2384,7 +2384,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   );
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col bg-white dark:bg-[#212121]">
+    <div className="flex h-full w-full min-w-0 max-w-full flex-1 flex-col overflow-x-hidden bg-white dark:bg-[#212121]">
       {/* Exact ChatGPT Minimal Header */}
       <header className="flex h-14 shrink-0 items-center justify-between px-3 md:px-4">
         <div className="flex items-center gap-1">
@@ -2564,7 +2564,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         </div>
       ) : (
         <>
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col overflow-x-hidden">
             <div
               ref={scrollRef}
               onScroll={() => {
@@ -2574,9 +2574,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                 stickBottomRef.current = distanceFromBottom < 110;
                 setShowScrollBottom(distanceFromBottom > 60);
               }}
-              className="tdbg-scroll-pane flex-1 overflow-y-auto px-4 pb-[215px] pt-4 sm:px-6"
+              className="tdbg-scroll-pane w-full max-w-full flex-1 overflow-x-hidden overflow-y-auto px-4 pb-[215px] pt-4 sm:px-6"
             >
-              <div className="mx-auto max-w-[768px] space-y-6">
+              <div className="mx-auto w-full min-w-0 max-w-[768px] space-y-6">
                 <ChatMessageList
                   messages={localMessages}
                   editingId={editingId}
@@ -2631,7 +2631,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
                 {/* Isolated Live Streaming Assistant Turn */}
                 {liveStream && (
-                  <article className="w-full text-[#0D0D0D] dark:text-[#ECECEC]">
+                  <article className="w-full min-w-0 max-w-full text-[#0D0D0D] dark:text-[#ECECEC]">
                     {liveStream.fusionColumns && liveStream.fusionColumns.length > 0 && (
                       <div className="mb-3 grid gap-2.5 md:grid-cols-3">
                         {liveStream.fusionColumns.map((c) => (

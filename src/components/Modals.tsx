@@ -583,9 +583,9 @@ export function SettingsModal({
                   <p className="text-[11px] text-[#8E8E8E]">{ts.appearanceDesc}</p>
                 </div>
                 <select
-                  value={profile.themeMode || profile.theme}
+                  value={profile.themeMode || 'system'}
                   onChange={(e) => {
-                    const next = e.target.value as 'system' | 'dark' | 'light';
+                    const next = e.target.value as 'system' | 'light' | 'dark';
                     const resolvedTheme: 'dark' | 'light' =
                       next === 'system'
                         ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
@@ -598,8 +598,8 @@ export function SettingsModal({
                   className={selectClass}
                 >
                   <option value="system">{ts.themeSystem}</option>
-                  <option value="dark">{ts.themeDark}</option>
                   <option value="light">{ts.themeLight}</option>
+                  <option value="dark">{ts.themeDark}</option>
                 </select>
               </div>
 

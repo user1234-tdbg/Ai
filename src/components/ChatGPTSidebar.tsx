@@ -6,6 +6,7 @@ import {
   Image as ImageIcon,
   Layers,
   LogOut,
+  Monitor,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
@@ -49,6 +50,7 @@ interface ChatGPTSidebarProps {
   googleUser: GoogleAccountInfo | null;
   profile: UserProfile;
   onToggleTheme: () => void;
+  onSetThemeMode?: (mode: 'system' | 'light' | 'dark') => void;
 }
 
 type GroupKey = 'today' | 'yesterday' | 'week' | 'month' | 'older';
@@ -123,6 +125,7 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
   googleUser,
   profile,
   onToggleTheme,
+  onSetThemeMode,
 }: ChatGPTSidebarProps) {
   const [menuConvId, setMenuConvId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -540,14 +543,24 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                 <button
                   type="button"
                   onClick={onToggleTheme}
-                  aria-label={t.changeTheme}
-                  className="rounded-md p-1 text-[#5D5D5D] hover:bg-black/5 dark:text-[#9B9B9B] dark:hover:bg-white/10"
+                  title={`Thème : ${(profile.themeMode || 'system') === 'system' ? 'Système' : profile.themeMode === 'light' ? 'Clair' : 'Sombre'}`}
+                  aria-label={`${t.changeTheme} (${(profile.themeMode || 'system') === 'system' ? 'Système' : profile.themeMode === 'light' ? 'Clair' : 'Sombre'})`}
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-[#5D5D5D] hover:bg-black/5 dark:text-[#9B9B9B] dark:hover:bg-white/10"
                 >
-                  {profile.theme === 'dark' ? (
+                  {(profile.themeMode || 'system') === 'system' ? (
+                    <Monitor className="h-3.5 w-3.5" />
+                  ) : profile.themeMode === 'light' ? (
                     <Sun className="h-3.5 w-3.5" />
                   ) : (
                     <Moon className="h-3.5 w-3.5" />
                   )}
+                  <span>
+                    {(profile.themeMode || 'system') === 'system'
+                      ? 'Système'
+                      : profile.themeMode === 'light'
+                      ? 'Clair'
+                      : 'Sombre'}
+                  </span>
                 </button>
               </div>
             </div>
@@ -588,21 +601,43 @@ export const ChatGPTSidebar = React.memo(function ChatGPTSidebar({
                       {t.settings}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onToggleTheme();
-                        setProfileMenuOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-[13.5px] text-[#0D0D0D] hover:bg-black/5 dark:text-[#ECECEC] dark:hover:bg-white/10"
-                    >
-                      {profile.theme === 'dark' ? (
-                        <Sun className="h-4 w-4 text-[#8E8E8E]" />
-                      ) : (
-                        <Moon className="h-4 w-4 text-[#8E8E8E]" />
-                      )}
-                      {profile.theme === 'dark' ? 'Mode clair' : 'Mode sombre'}
-                    </button>
+                    <div className="my-1 px-2 py-1">
+                      <div
+                        className="grid grid-cols-3 gap-1 rounded-xl bg-black/5 p-1 dark:bg-white/8"
+                        role="group"
+                        aria-label={t.changeTheme}
+                      >
+                        {(
+                          [
+                            { id: 'system', label: t.s.themeSystem, Icon: Monitor },
+                            { id: 'light', label: t.s.themeLight, Icon: Sun },
+                            { id: 'dark', label: t.s.themeDark, Icon: Moon },
+                          ] as const
+                        ).map(({ id, label, Icon }) => {
+                          const active = (profile.themeMode || 'system') === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => {
+                                if (onSetThemeMode) onSetThemeMode(id);
+                                else onToggleTheme();
+                                setProfileMenuOpen(false);
+                              }}
+                              aria-pressed={active}
+                              className={`flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium transition-colors ${
+                                active
+                                  ? 'bg-white text-[#0D0D0D] shadow-sm dark:bg-[#212121] dark:text-[#ECECEC]'
+                                  : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
+                              }`}
+                            >
+                              <Icon className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
 
                     <div className="my-1 border-t border-black/8 dark:border-white/8" />
 
