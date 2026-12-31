@@ -630,7 +630,7 @@ export async function fetchSupportingImages(
   const cleanEntities = (resolvedEntities || [])
     .map((e) => e.trim())
     .filter((e) => e.length >= 2 && e.length <= 70)
-    .slice(0, 2);
+    .slice(0, 3);
 
   const primaryQuery = cleanEntities[0] || rawQuery;
   const { phrase, tokens } = extractCoreSubject(primaryQuery);
@@ -666,39 +666,42 @@ export async function fetchSupportingImages(
 
   const exactTargets = cleanEntities.length > 0 ? cleanEntities : [phrase];
 
-  // Run exact Wikipedia page photo(s) + exact-subject Wikimedia Commons photos IN PARALLEL!
-  // Zero tangential sub-articles (no movies, dioceses, companies): only real photos of the exact subject!
+  // 1. Always fetch the exact authoritative Wikipedia photo (+ Wikidata short description!)
+  //    for EACH entity actually named in the answer (1, 2, or 3 exact matches!).
   const tasks: Array<Promise<Array<{ img: SupportingImage; score: number }>>> = exactTargets.map(
     (entity, idx) =>
       fetchExactWikipediaPageImage(entity, primaryHost, userQueryNorm, allowFlagsAndMaps)
-        .then((img) => (img ? [{ img, score: 260 - idx * 20 }] : []))
+        .then((img) => (img ? [{ img, score: 280 - idx * 15 }] : []))
         .catch(() => [])
   );
-  tasks.push(
-    fetchWikimediaCommonsImages(
-      subjectPhraseNorm,
-      effectiveTokens,
-      searchQuery,
-      userQueryNorm,
-      allowFlagsAndMaps,
-      Math.max(4, cap + 1)
-    ).catch(() => [])
-  );
-  // If we have 2 distinct exact entities (e.g. auteur|œuvre), also fetch Commons photos for the 2nd entity
-  if (cleanEntities[1]) {
-    const secondNorm = stripAccentsLower(cleanEntities[1]).replace(/[_\-.,()/]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const secondTokens = secondNorm.split(/\s+/).filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w)).slice(0, 4);
-    if (secondTokens.length > 0) {
-      tasks.push(
-        fetchWikimediaCommonsImages(
-          secondNorm,
-          secondTokens,
-          cleanEntities[1],
-          userQueryNorm,
-          allowFlagsAndMaps,
-          2
-        ).catch(() => [])
-      );
+
+  // 2. Only fetch exact-subject Wikimedia Commons photos to fill up to 3 when fewer than 3 distinct entities exist
+  if (cleanEntities.length < cap) {
+    tasks.push(
+      fetchWikimediaCommonsImages(
+        subjectPhraseNorm,
+        effectiveTokens,
+        searchQuery,
+        userQueryNorm,
+        allowFlagsAndMaps,
+        Math.max(4, cap + 1)
+      ).catch(() => [])
+    );
+    if (cleanEntities[1] && cleanEntities.length === 2) {
+      const secondNorm = stripAccentsLower(cleanEntities[1]).replace(/[_\-.,()/]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const secondTokens = secondNorm.split(/\s+/).filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w)).slice(0, 4);
+      if (secondTokens.length > 0) {
+        tasks.push(
+          fetchWikimediaCommonsImages(
+            secondNorm,
+            secondTokens,
+            cleanEntities[1],
+            userQueryNorm,
+            allowFlagsAndMaps,
+            2
+          ).catch(() => [])
+        );
+      }
     }
   }
 

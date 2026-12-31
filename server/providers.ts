@@ -813,26 +813,25 @@ export async function streamGeminiResponse(opts: {
     ? 'es'
     : 'fr';
 
-  // Fast parallel context-aware entity resolver (cached in memory for 0ms repeat hits!):
-  // identifies 1–2 EXACT canonical Wikipedia entities. Never blocks first text token!
-  const resolveVisualEntities = async (): Promise<string[] | undefined> => {
-    const cacheKey = `${langHint}:${lastUserQuery.trim().toLowerCase().slice(0, 140)}`;
+  // Answer-driven entity resolver (ChatGPT-style exact match!):
+  // Runs ONCE the real streaming answer has ~240 chars (or finishes if shorter),
+  // extracting the 1–3 EXACT people, places, monuments, dishes, or objects ACTUALLY named in the reply.
+  // Result: photos ALWAYS match what the answer actually says — never a mismatched blind pre-guess!
+  const resolveVisualEntitiesFromAnswer = async (answerText: string): Promise<string[] | undefined> => {
+    const snippet = (answerText || '').replace(/[#*`>$[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 650);
+    if (snippet.length < 20) return undefined;
+    const cacheKey = `${langHint}:ans:${lastUserQuery.trim().toLowerCase().slice(0, 90)}:${snippet.slice(0, 90).toLowerCase()}`;
     const cached = entityCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.entities;
     }
     try {
-      const recentContext = opts.messages
-        .slice(-3, -1)
-        .map((m) => `${m.role === 'user' ? 'U' : 'A'}: ${m.content.slice(0, 120)}`)
-        .join('\n');
       const prompt = [
-        recentContext ? `Contexte:\n${recentContext}` : '',
-        `Question: "${lastUserQuery.slice(0, 220)}"`,
-        'Réponds uniquement par 1 titre exact d’article Wikipédia (ou 2 séparés par "|" si deux sujets distincts, ex: auteur|œuvre). Si aucune photo précise ne convient (conseil, code, site web, abstrait, calcul, salutation), réponds: NONE',
-      ]
-        .filter(Boolean)
-        .join('\n');
+        `Question: "${lastUserQuery.slice(0, 200)}"`,
+        `Début de la réponse générée: "${snippet}"`,
+        'Extrait 1 à 3 titres EXACTS et NON AMBIGUS d’articles Wikipédia (personne précise, lieu, monument, animal, plat, œuvre, objet concret) qui sont RÉELLEMENT décrits ou cités en sujet principal dans cette réponse, séparés par "|".',
+        'Règles strictes : ne choisis JAMAIS un sujet absent de la réponse. Utilise le titre Wikipédia complet sans homonymie (ex: "Arc de triomphe de l\'Étoile" plutôt que "Arc de triomphe", "Université Joseph Ki-Zerbo" plutôt que "université"). Si la réponse cite 3 éléments visuels (ex: 3 monuments, 3 joueurs, 3 villes, 3 animaux), donne ces 3 noms exacts. Si la réponse ne porte que sur 1 seul sujet/personne précis, donne uniquement ce 1 nom exact. Si aucune photo précise ne correspond (code, calcul, conseil abstrait, site web, salutation), réponds exactement: NONE',
+      ].join('\n');
 
       const res = await Promise.race([
         ai.interactions.create({
@@ -842,7 +841,7 @@ export async function streamGeminiResponse(opts: {
           store: false,
         }),
         new Promise<null>((resolve) => {
-          const t = setTimeout(() => resolve(null), 500);
+          const t = setTimeout(() => resolve(null), 850);
           t.unref?.();
         }),
       ]);
@@ -857,7 +856,7 @@ export async function streamGeminiResponse(opts: {
         .split(/[|\n]+/)
         .map((s) => s.trim())
         .filter((s) => s.length >= 2 && s.length <= 70 && !/^none$/i.test(s))
-        .slice(0, 2);
+        .slice(0, 3);
       if (entityCache.size >= 120) {
         const oldestKey = entityCache.keys().next().value;
         if (oldestKey) entityCache.delete(oldestKey);
@@ -869,24 +868,42 @@ export async function streamGeminiResponse(opts: {
     }
   };
 
-  // Launch supporting image lookup completely in parallel (max 2 crisp, exact photos!).
   let imagesEmitted = false;
-  const imageTask: Promise<void> =
-    opts.enableImages && opts.onImages && lastUserQuery.trim().length > 0
-      ? (async () => {
-          try {
-            const entities = await resolveVisualEntities();
-            if (Array.isArray(entities) && entities.length === 0) return;
-            const imgs = await fetchSupportingImages(lastUserQuery, langHint, 3, entities);
-            if (!opts.signal?.aborted && !imagesEmitted && imgs.length > 0) {
-              imagesEmitted = true;
-              opts.onImages?.(imgs);
-            }
-          } catch {
-            // Non-fatal: never interrupt text streaming
-          }
-        })()
-      : Promise.resolve();
+  let imageStarted = false;
+  let imageTask: Promise<void> = Promise.resolve();
+  let accumulatedForImages = '';
+
+  const triggerImageMatchingFromText = (textSoFar: string) => {
+    if (!opts.enableImages || !opts.onImages || imageStarted || opts.signal?.aborted) return;
+    if (textSoFar.trim().length < 24) return;
+    imageStarted = true;
+    imageTask = (async () => {
+      try {
+        const entities = await resolveVisualEntitiesFromAnswer(textSoFar);
+        if (!entities || entities.length === 0) return;
+        const imgs = await fetchSupportingImages(lastUserQuery, langHint, 3, entities);
+        if (!opts.signal?.aborted && !imagesEmitted && imgs.length > 0) {
+          imagesEmitted = true;
+          opts.onImages?.(imgs);
+        }
+      } catch {
+        // Non-fatal: never interrupt text streaming
+      }
+    })();
+  };
+
+  // Wrap onDelta so image matching kicks off mid-stream the instant we have ~240 real chars of the answer!
+  const originalOnDelta = opts.onDelta;
+  const wrappedOnDelta = (chunk: string) => {
+    originalOnDelta(chunk);
+    if (opts.enableImages && !imageStarted) {
+      accumulatedForImages += chunk;
+      if (accumulatedForImages.length >= 240) {
+        triggerImageMatchingFromText(accumulatedForImages);
+      }
+    }
+  };
+  opts = { ...opts, onDelta: wrappedOnDelta };
 
   const waitBrief = (task: Promise<unknown>, ms: number) =>
     Promise.race([
@@ -907,11 +924,15 @@ export async function streamGeminiResponse(opts: {
 
   const finishWithPending = async (text: string, extraTask?: Promise<unknown>): Promise<string> => {
     if (!opts.signal?.aborted) {
+      // Short answer (< 240 chars): kick off answer-aligned image lookup right now!
+      if (opts.enableImages && !imageStarted && text.trim().length >= 24) {
+        triggerImageMatchingFromText(text);
+      }
       const pending: Promise<unknown>[] = [];
-      if (opts.enableImages && !imagesEmitted) pending.push(imageTask);
+      if (opts.enableImages && imageStarted && !imagesEmitted) pending.push(imageTask);
       if (extraTask && !sourcesEmitted) pending.push(extraTask);
       if (pending.length > 0) {
-        await waitBrief(Promise.allSettled(pending), 180);
+        await waitBrief(Promise.allSettled(pending), 950);
       }
     }
     return text;
@@ -956,7 +977,7 @@ export async function streamGeminiResponse(opts: {
     return finishWithPending(out);
   }
 
-  // Start streaming IMMEDIATELY (ultra-fast first token!) while sources & images arrive live.
+  // Start streaming IMMEDIATELY (ultra-fast first token!) while sources & answer-aligned images arrive live.
   if (!searchResolved) {
     const out = await runWithResilience(opts.systemInstruction, false);
     return finishWithPending(out, searchPromise);
