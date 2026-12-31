@@ -327,7 +327,11 @@ const ChatMessageList = memo(function ChatMessageList({
       {messages.map((msg, idx) => {
         const isUser = msg.role === 'user';
         return (
-          <article key={msg.id} className={`tdbg-msg-article flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+          <article
+            key={msg.id}
+            data-tdbg-msg-id={msg.id}
+            className={`tdbg-msg-article flex w-full min-w-0 max-w-full flex-col ${isUser ? 'items-end' : 'items-start'}`}
+          >
             {isUser ? (
               <div className="group min-w-0 max-w-[85%] md:max-w-[70%]">
                 {editingId === msg.id ? (
@@ -803,6 +807,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const flushTimerRef = useRef<number | null>(null);
   const bufRef = useRef<StreamState | null>(null);
   const stickBottomRef = useRef(true);
+  const lastConvIdRef = useRef<string | undefined>(conversation?.id);
+  const pendingAnchorMsgIdRef = useRef<string | null>(null);
   const showScrollBottomRef = useRef(false);
   const localMessagesRef = useRef<ChatMessage[]>(localMessages);
   const conversationRef = useRef<Conversation | null>(conversation);
@@ -853,6 +859,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   useEffect(() => {
     if (!streaming) {
       const nextMsgs = conversation?.messages || [];
+      const convChanged = lastConvIdRef.current !== conversation?.id;
+      lastConvIdRef.current = conversation?.id;
       setLocalMessages(nextMsgs);
       const hydratedFeedback: Record<string, 'up' | 'down'> = {};
       for (const m of nextMsgs) {
@@ -861,8 +869,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         }
       }
       setFeedback(hydratedFeedback);
-      stickBottomRef.current = true;
-      setShowScrollBottom(false);
+      if (convChanged) {
+        pendingAnchorMsgIdRef.current = null;
+        stickBottomRef.current = true;
+        setShowScrollBottom(false);
+      }
     }
   }, [conversation?.id, conversation?.messages, streaming]);
 
@@ -901,6 +912,17 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     });
   }, [input]);
 
+  const updateScrollBottomState = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const shouldShow = distanceFromBottom > 60;
+    if (showScrollBottomRef.current !== shouldShow) {
+      showScrollBottomRef.current = shouldShow;
+      setShowScrollBottom(shouldShow);
+    }
+  }, []);
+
   const scrollBottomNow = useCallback(() => {
     if (!stickBottomRef.current || scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
@@ -908,12 +930,51 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       const el = scrollRef.current;
       if (!el || !stickBottomRef.current) return;
       el.scrollTop = el.scrollHeight;
+      stickBottomRef.current = false;
+      updateScrollBottomState();
     });
-  }, []);
+  }, [updateScrollBottomState]);
 
+  // ChatGPT-style scroll behavior:
+  // 1. When a new user message is sent, gently anchor it near the top so the START of the answer stays visible.
+  // 2. When opening another conversation, scroll to the latest history message once.
+  // 3. During streaming, NEVER pull the user down to the last word — only reveal the floating "↓" button if content overflows.
   useEffect(() => {
-    scrollBottomNow();
-  }, [localMessages.length, liveStream?.content, liveStream?.fusionColumns, scrollBottomNow]);
+    const anchorId = pendingAnchorMsgIdRef.current;
+    if (anchorId) {
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        const el = scrollRef.current;
+        if (!el) return;
+        const selector = `[data-tdbg-msg-id="${anchorId.replace(/"/g, '\\"')}"]`;
+        const msgEl = el.querySelector(selector) as HTMLElement | null;
+        if (msgEl) {
+          pendingAnchorMsgIdRef.current = null;
+          const containerRect = el.getBoundingClientRect();
+          const msgRect = msgEl.getBoundingClientRect();
+          const targetTop = Math.max(0, el.scrollTop + (msgRect.top - containerRect.top) - 16);
+          el.scrollTo({ top: targetTop, behavior: 'smooth' });
+        }
+        updateScrollBottomState();
+      });
+      return;
+    }
+
+    if (stickBottomRef.current) {
+      scrollBottomNow();
+    }
+  }, [conversation?.id, localMessages.length, scrollBottomNow, updateScrollBottomState]);
+
+  // While streaming, keep reading position completely stable and only refresh the "↓" button visibility.
+  useEffect(() => {
+    if (!liveStream) return;
+    if (onScrollRafRef.current !== null) return;
+    onScrollRafRef.current = requestAnimationFrame(() => {
+      onScrollRafRef.current = null;
+      updateScrollBottomState();
+    });
+  }, [liveStream?.content, liveStream?.images, liveStream?.fusionColumns, updateScrollBottomState]);
 
   useEffect(() => {
     return () => {
@@ -1184,7 +1245,10 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       persistConv(queuedMsgs);
     };
 
-    stickBottomRef.current = true;
+    // Anchor newly sent user message at the top and stop auto-scrolling to the bottom during streaming (ChatGPT behavior).
+    pendingAnchorMsgIdRef.current = userMsg.id;
+    stickBottomRef.current = false;
+    lastConvIdRef.current = convId;
     if (!queuedResume && textOverride === undefined) {
       setInput('');
       setAttachments([]);
@@ -1939,7 +2003,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       const el = scrollRef.current;
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickBottomRef.current = distanceFromBottom < 110;
+      stickBottomRef.current = false;
       const shouldShow = distanceFromBottom > 60;
       if (showScrollBottomRef.current !== shouldShow) {
         showScrollBottomRef.current = shouldShow;
@@ -2229,7 +2293,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               onClick={() => {
                 const el = scrollRef.current;
                 if (el) {
-                  stickBottomRef.current = true;
+                  stickBottomRef.current = false;
+                  showScrollBottomRef.current = false;
                   setShowScrollBottom(false);
                   el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
                 } else {

@@ -813,10 +813,18 @@ export async function streamGeminiResponse(opts: {
     ? 'es'
     : 'fr';
 
-  // Answer-driven entity resolver (ChatGPT-style exact match!):
-  // Runs ONCE the real streaming answer has ~240 chars (or finishes if shorter),
-  // extracting the 1–3 EXACT people, places, monuments, dishes, or objects ACTUALLY named in the reply.
-  // Result: photos ALWAYS match what the answer actually says — never a mismatched blind pre-guess!
+  const PHOTO_TAG_DIRECTIVE = [
+    '',
+    'SYNCHRONISATION DES PHOTOS (OBLIGATOIRE, INTERNE, INVISIBLE POUR L’UTILISATEUR) :',
+    'Si cette réponse présente des sujets visuels concrets (personne, lieu, monument, ville, pays, animal, plat, œuvre, objet), commence la TOUTE PREMIÈRE ligne par :',
+    '[[PHOTOS: Titre Wikipédia complet 1 | Titre Wikipédia complet 2 | Titre Wikipédia complet 3]]',
+    '- Utilise 1 à 3 titres EXACTS et NON AMBIGUS d’articles Wikipédia (ex: "Arc de triomphe de l\'Étoile", "Tô (mets)", "Thomas Sankara") correspondant EXACTEMENT aux sujets que tu vas décrire dans cette réponse.',
+    '- Si la réponse cite 2 ou 3 éléments visuels (ex: 3 monuments, 2 joueurs, 3 villes), indique ces noms exacts.',
+    '- Si la réponse ne porte que sur 1 seul sujet/personne précis, indique uniquement ce 1 nom exact.',
+    '- Si aucune photo précise ne convient (salutation, code, calcul, email, traduction, conseil abstrait, lien de site web), écris exactement : [[PHOTOS: NONE]]',
+    '- Après la balise, saute une ligne et rédige ta réponse normalement sans jamais mentionner cette balise ni sa syntaxe.',
+  ].join('\n');
+
   const resolveVisualEntitiesFromAnswer = async (answerText: string): Promise<string[] | undefined> => {
     const snippet = (answerText || '').replace(/[#*`>$[\]]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 650);
     if (snippet.length < 20) return undefined;
@@ -829,8 +837,7 @@ export async function streamGeminiResponse(opts: {
       const prompt = [
         `Question: "${lastUserQuery.slice(0, 200)}"`,
         `Début de la réponse générée: "${snippet}"`,
-        'Extrait 1 à 3 titres EXACTS et NON AMBIGUS d’articles Wikipédia (personne précise, lieu, monument, animal, plat, œuvre, objet concret) qui sont RÉELLEMENT décrits ou cités en sujet principal dans cette réponse, séparés par "|".',
-        'Règles strictes : ne choisis JAMAIS un sujet absent de la réponse. Utilise le titre Wikipédia complet sans homonymie (ex: "Arc de triomphe de l\'Étoile" plutôt que "Arc de triomphe", "Université Joseph Ki-Zerbo" plutôt que "université"). Si la réponse cite 3 éléments visuels (ex: 3 monuments, 3 joueurs, 3 villes, 3 animaux), donne ces 3 noms exacts. Si la réponse ne porte que sur 1 seul sujet/personne précis, donne uniquement ce 1 nom exact. Si aucune photo précise ne correspond (code, calcul, conseil abstrait, site web, salutation), réponds exactement: NONE',
+        'Extrait 1 à 3 titres EXACTS et NON AMBIGUS d’articles Wikipédia réellement décrits dans cette réponse, séparés par "|". Sinon réponds exactement: NONE',
       ].join('\n');
 
       const res = await Promise.race([
@@ -841,13 +848,13 @@ export async function streamGeminiResponse(opts: {
           store: false,
         }),
         new Promise<null>((resolve) => {
-          const t = setTimeout(() => resolve(null), 850);
+          const t = setTimeout(() => resolve(null), 2500);
           t.unref?.();
         }),
       ]);
       if (!res) return undefined;
       const raw = (res.output_text || extractTextFromInteraction(res) || '').trim();
-      if (!raw || /^none$/i.test(raw) || /\bNONE\b/.test(raw)) {
+      if (!raw || /^\s*none\s*$/i.test(raw)) {
         entityCache.set(cacheKey, { expiresAt: Date.now() + 600_000, entities: [] });
         return [];
       }
@@ -870,11 +877,30 @@ export async function streamGeminiResponse(opts: {
 
   let imagesEmitted = false;
   let imageStarted = false;
+  let sawPhotoTag = false;
+  let explicitNoPhotos = false;
   let imageTask: Promise<void> = Promise.resolve();
   let accumulatedForImages = '';
 
-  const triggerImageMatchingFromText = (textSoFar: string) => {
+  const startImageFetchForEntities = (entities: string[]) => {
     if (!opts.enableImages || !opts.onImages || imageStarted || opts.signal?.aborted) return;
+    if (entities.length === 0) return;
+    imageStarted = true;
+    imageTask = (async () => {
+      try {
+        const imgs = await fetchSupportingImages(lastUserQuery, langHint, 3, entities);
+        if (!opts.signal?.aborted && !imagesEmitted && imgs.length > 0) {
+          imagesEmitted = true;
+          opts.onImages?.(imgs);
+        }
+      } catch {
+        // Non-fatal: never interrupt text streaming
+      }
+    })();
+  };
+
+  const triggerFallbackImageMatching = (textSoFar: string) => {
+    if (!opts.enableImages || !opts.onImages || imageStarted || explicitNoPhotos || opts.signal?.aborted) return;
     if (textSoFar.trim().length < 24) return;
     imageStarted = true;
     imageTask = (async () => {
@@ -892,16 +918,98 @@ export async function streamGeminiResponse(opts: {
     })();
   };
 
-  // Wrap onDelta so image matching kicks off mid-stream the instant we have ~240 real chars of the answer!
+  const parsePhotoTagEntities = (inner: string): string[] => {
+    const cleanedInner = inner.replace(/["«»`*]/g, '').trim();
+    if (!cleanedInner || /^none$/i.test(cleanedInner) || /^aucune?$/i.test(cleanedInner)) {
+      return [];
+    }
+    return cleanedInner
+      .split(/[|\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2 && s.length <= 70 && !/^none$/i.test(s))
+      .slice(0, 3);
+  };
+
+  // Bulletproof streaming header stripper for `[[PHOTOS: ...]]`
+  // Ensures the user NEVER sees the tag, and triggers photo fetching the instant the tag closes (~150ms into stream).
   const originalOnDelta = opts.onDelta;
-  const wrappedOnDelta = (chunk: string) => {
-    originalOnDelta(chunk);
-    if (opts.enableImages && !imageStarted) {
-      accumulatedForImages += chunk;
+  let headerState: 'pending' | 'done' = opts.enableImages ? 'pending' : 'done';
+  let prefixBuf = '';
+  let stripLeadingNewlines = false;
+  const TAG_PREFIX = '[[PHOTOS:';
+
+  const emitVisible = (text: string) => {
+    if (!text) return;
+    let out = text;
+    if (stripLeadingNewlines) {
+      out = out.replace(/^[\r\n\s]+/, '');
+      if (!out) return;
+      stripLeadingNewlines = false;
+    }
+    // Safety net: strip any accidental inline [[PHOTOS:...]] if a model repeated it
+    if (out.includes('[[PHOTOS:')) {
+      out = out.replace(/\[\[PHOTOS:[^\]]*\]\]\s*/g, '');
+      if (!out) return;
+    }
+    originalOnDelta(out);
+    if (opts.enableImages && !sawPhotoTag && !explicitNoPhotos && !imageStarted) {
+      accumulatedForImages += out;
       if (accumulatedForImages.length >= 240) {
-        triggerImageMatchingFromText(accumulatedForImages);
+        triggerFallbackImageMatching(accumulatedForImages);
       }
     }
+  };
+
+  const wrappedOnDelta = (chunk: string) => {
+    if (headerState === 'done') {
+      emitVisible(chunk);
+      return;
+    }
+
+    prefixBuf += chunk;
+    const trimmedStart = prefixBuf.replace(/^[\s\r\n]+/, '');
+    if (!trimmedStart) return;
+
+    const upperStart = trimmedStart.toUpperCase();
+    // Still potentially matching `[[PHOTOS:`?
+    if (upperStart.length < TAG_PREFIX.length && TAG_PREFIX.startsWith(upperStart)) {
+      return;
+    }
+
+    if (upperStart.startsWith(TAG_PREFIX)) {
+      const closeIdx = trimmedStart.indexOf(']]');
+      if (closeIdx !== -1) {
+        const inner = trimmedStart.slice(TAG_PREFIX.length, closeIdx);
+        const after = trimmedStart.slice(closeIdx + 2);
+        sawPhotoTag = true;
+        headerState = 'done';
+        prefixBuf = '';
+        stripLeadingNewlines = true;
+
+        const entities = parsePhotoTagEntities(inner);
+        if (entities.length === 0) {
+          explicitNoPhotos = true;
+        } else {
+          startImageFetchForEntities(entities);
+        }
+        if (after) emitVisible(after);
+        return;
+      }
+      // Safety valve so text can never stall if closing `]]` is omitted
+      if (trimmedStart.length > 220) {
+        headerState = 'done';
+        const flushed = trimmedStart;
+        prefixBuf = '';
+        emitVisible(flushed);
+      }
+      return;
+    }
+
+    // Did not start with `[[PHOTOS:` → flush immediately with zero delay
+    headerState = 'done';
+    const flushed = prefixBuf;
+    prefixBuf = '';
+    emitVisible(flushed);
   };
   opts = { ...opts, onDelta: wrappedOnDelta };
 
@@ -923,23 +1031,36 @@ export async function streamGeminiResponse(opts: {
   };
 
   const finishWithPending = async (text: string, extraTask?: Promise<unknown>): Promise<string> => {
+    // Flush any remaining prefix buffer if stream ended abruptly inside header
+    if (headerState === 'pending' && prefixBuf) {
+      headerState = 'done';
+      const leftover = prefixBuf.replace(/\[\[PHOTOS:[^\]]*\]\]\s*/gi, '');
+      prefixBuf = '';
+      if (leftover.trim()) originalOnDelta(leftover);
+    }
+    const cleanText = text.replace(/^\s*\[\[PHOTOS:[^\]]*\]\]\s*/i, '').trim();
     if (!opts.signal?.aborted) {
-      // Short answer (< 240 chars): kick off answer-aligned image lookup right now!
-      if (opts.enableImages && !imageStarted && text.trim().length >= 24) {
-        triggerImageMatchingFromText(text);
+      // Fallback only if model omitted [[PHOTOS:...]] tag completely
+      if (opts.enableImages && !sawPhotoTag && !explicitNoPhotos && !imageStarted && cleanText.length >= 24) {
+        triggerFallbackImageMatching(cleanText);
       }
       const pending: Promise<unknown>[] = [];
       if (opts.enableImages && imageStarted && !imagesEmitted) pending.push(imageTask);
       if (extraTask && !sourcesEmitted) pending.push(extraTask);
       if (pending.length > 0) {
-        await waitBrief(Promise.allSettled(pending), 950);
+        // When [[PHOTOS:...]] fired early, imageTask is normally already done (0ms wait!).
+        // Give up to 1800ms if a short answer finished while Wikipedia/Commons was still fetching.
+        await waitBrief(Promise.allSettled(pending), 1800);
       }
     }
-    return text;
+    return cleanText || text;
   };
 
+  const withPhotoDirective = (sys: string) =>
+    opts.enableImages ? `${sys}\n${PHOTO_TAG_DIRECTIVE}` : sys;
+
   if (!opts.useWebSearch) {
-    const out = await runWithResilience(opts.systemInstruction, false);
+    const out = await runWithResilience(withPhotoDirective(opts.systemInstruction), false);
     return finishWithPending(out);
   }
 
@@ -973,13 +1094,13 @@ export async function streamGeminiResponse(opts: {
 
   if (fastSearch && fastSearch.contextText) {
     const effectiveSystem = `${opts.systemInstruction}\n\n${fastSearch.contextText}`;
-    const out = await runWithResilience(effectiveSystem, false);
+    const out = await runWithResilience(withPhotoDirective(effectiveSystem), false);
     return finishWithPending(out);
   }
 
   // Start streaming IMMEDIATELY (ultra-fast first token!) while sources & answer-aligned images arrive live.
   if (!searchResolved) {
-    const out = await runWithResilience(opts.systemInstruction, false);
+    const out = await runWithResilience(withPhotoDirective(opts.systemInstruction), false);
     return finishWithPending(out, searchPromise);
   }
 
@@ -987,7 +1108,7 @@ export async function streamGeminiResponse(opts: {
   if (opts.strictRecency) {
     const groundedDirective = `${opts.systemInstruction}\n\nRECHERCHE WEB EN DIRECT ACTIVÉE : Utilise l'outil google_search pour vérifier rapidement les faits récents et réponds avec la date et les sources.`;
     try {
-      const groundedText = await runWithResilience(groundedDirective, true);
+      const groundedText = await runWithResilience(withPhotoDirective(groundedDirective), true);
       if (groundedText.trim() || opts.signal?.aborted) {
         return finishWithPending(groundedText);
       }
@@ -997,7 +1118,7 @@ export async function streamGeminiResponse(opts: {
     }
   }
 
-  const fallbackOut = await runWithResilience(opts.systemInstruction, false);
+  const fallbackOut = await runWithResilience(withPhotoDirective(opts.systemInstruction), false);
   return finishWithPending(fallbackOut);
 }
 

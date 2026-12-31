@@ -633,12 +633,15 @@ export async function fetchSupportingImages(
     .slice(0, 3);
 
   const primaryQuery = cleanEntities[0] || rawQuery;
-  const { phrase, tokens } = extractCoreSubject(primaryQuery);
-  const searchQuery = cleanEntities[0] || phrase || tokens.join(' ');
+  const hasDisambiguation = /\([^)]+\)/.test(primaryQuery);
+  const primaryCommonsTarget = primaryQuery.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim() || primaryQuery;
+  const { phrase, tokens } = extractCoreSubject(primaryCommonsTarget);
+  const searchQuery = cleanEntities[0] ? primaryCommonsTarget : phrase || tokens.join(' ');
+  const allowBroadCommons = searchQuery.length >= 4 && !hasDisambiguation;
   const subjectPhraseNorm = stripAccentsLower(searchQuery).replace(/[_\-.,()/]+/g, ' ').replace(/\s+/g, ' ').trim();
   const effectiveTokens =
     cleanEntities[0]
-      ? stripAccentsLower(cleanEntities[0])
+      ? stripAccentsLower(primaryCommonsTarget)
           .replace(/[^a-z0-9\s-]/g, ' ')
           .split(/\s+/)
           .filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w))
@@ -676,7 +679,8 @@ export async function fetchSupportingImages(
   );
 
   // 2. Only fetch exact-subject Wikimedia Commons photos to fill up to 3 when fewer than 3 distinct entities exist
-  if (cleanEntities.length < cap) {
+  //    and the primary title is long/unambiguous enough to avoid homonyms (e.g. "Tô (mets)" vs "Tô Lâm").
+  if (cleanEntities.length < cap && allowBroadCommons) {
     tasks.push(
       fetchWikimediaCommonsImages(
         subjectPhraseNorm,
@@ -687,7 +691,7 @@ export async function fetchSupportingImages(
         Math.max(4, cap + 1)
       ).catch(() => [])
     );
-    if (cleanEntities[1] && cleanEntities.length === 2) {
+    if (cleanEntities[1] && cleanEntities.length === 2 && !/\([^)]+\)/.test(cleanEntities[1]) && cleanEntities[1].length >= 4) {
       const secondNorm = stripAccentsLower(cleanEntities[1]).replace(/[_\-.,()/]+/g, ' ').replace(/\s+/g, ' ').trim();
       const secondTokens = secondNorm.split(/\s+/).filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w)).slice(0, 4);
       if (secondTokens.length > 0) {
@@ -721,13 +725,14 @@ export async function fetchSupportingImages(
           .catch(() => [])
       );
     }
-    extraTasks.push(
-      fetchWithTimeout(
-        `https://commons.wikimedia.org/w/api.php?action=query&format=json&utf8=1&generator=search` +
-          `&gsrnamespace=6&gsrlimit=12&gsrsearch=${encodeURIComponent(`"${searchQuery}" filetype:bitmap`)}` +
-          `&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=720`,
-        IMAGE_SEARCH_TIMEOUT_MS
-      )
+    if (allowBroadCommons) {
+      extraTasks.push(
+        fetchWithTimeout(
+          `https://commons.wikimedia.org/w/api.php?action=query&format=json&utf8=1&generator=search` +
+            `&gsrnamespace=6&gsrlimit=12&gsrsearch=${encodeURIComponent(`"${searchQuery}" filetype:bitmap`)}` +
+            `&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=720`,
+          IMAGE_SEARCH_TIMEOUT_MS
+        )
         .then(async (resp) => {
           if (!resp.ok) return [];
           const data = (await resp.json()) as {
@@ -785,11 +790,14 @@ export async function fetchSupportingImages(
           return out;
         })
         .catch(() => [])
-    );
+      );
+    }
 
-    const extraSettled = await Promise.all(extraTasks);
-    for (const batch of extraSettled) ranked.push(...batch);
-    collected = dedupeAndRankImages(ranked, cap);
+    if (extraTasks.length > 0) {
+      const extraSettled = await Promise.all(extraTasks);
+      for (const batch of extraSettled) ranked.push(...batch);
+      collected = dedupeAndRankImages(ranked, cap);
+    }
   }
 
   if (collected.length > 0) {
