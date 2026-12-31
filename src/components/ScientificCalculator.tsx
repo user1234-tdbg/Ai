@@ -8,6 +8,7 @@ import {
   Delete,
   FlaskConical,
   History,
+  Keyboard,
   LineChart,
   Search,
   Trash2,
@@ -88,7 +89,17 @@ export function ScientificCalculator({ onSendToPlotter }: ScientificCalculatorPr
   const [unitTo, setUnitTo] = useState(UNIT_FAMILIES[0].units[2].id);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const cursorRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const [allowSystemKeyboard, setAllowSystemKeyboard] = useState(false);
+
+  const isTouchLike = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      window.matchMedia?.('(hover: none)').matches
+    );
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -118,19 +129,30 @@ export function ScientificCalculator({ onSendToPlotter }: ScientificCalculatorPr
   const insertToken = (tok: string) => {
     setErrorMsg(null);
     const el = inputRef.current;
-    if (!el) {
-      setExpr((prev) => prev + tok);
-      return;
-    }
-    const start = el.selectionStart ?? expr.length;
-    const end = el.selectionEnd ?? expr.length;
+    // On mobile/tablet, never force focus() or the OS virtual keyboard pops up over the keypad!
+    const useDomSelection = el && (!isTouchLike || allowSystemKeyboard) && document.activeElement === el;
+    const start = useDomSelection
+      ? (el.selectionStart ?? expr.length)
+      : cursorRef.current !== null
+      ? Math.min(cursorRef.current, expr.length)
+      : expr.length;
+    const end = useDomSelection
+      ? (el.selectionEnd ?? start)
+      : start;
     const next = expr.slice(0, start) + tok + expr.slice(end);
+    const nextPos = start + tok.length;
+    cursorRef.current = nextPos;
     setExpr(next);
-    window.requestAnimationFrame(() => {
-      const pos = start + tok.length;
-      el.focus();
-      el.setSelectionRange(pos, pos);
-    });
+    if (el && (!isTouchLike || allowSystemKeyboard)) {
+      window.requestAnimationFrame(() => {
+        el.focus();
+        try {
+          el.setSelectionRange(nextPos, nextPos);
+        } catch {
+          // Ignore selection errors
+        }
+      });
+    }
   };
 
   const handleEvaluate = () => {
@@ -166,24 +188,45 @@ export function ScientificCalculator({ onSendToPlotter }: ScientificCalculatorPr
   const handleBackspace = () => {
     setErrorMsg(null);
     const el = inputRef.current;
-    if (!el) {
-      setExpr((prev) => prev.slice(0, -1));
-      return;
-    }
-    const start = el.selectionStart ?? expr.length;
-    const end = el.selectionEnd ?? expr.length;
+    const useDomSelection = el && (!isTouchLike || allowSystemKeyboard) && document.activeElement === el;
+    const start = useDomSelection
+      ? (el.selectionStart ?? expr.length)
+      : cursorRef.current !== null
+      ? Math.min(cursorRef.current, expr.length)
+      : expr.length;
+    const end = useDomSelection ? (el.selectionEnd ?? start) : start;
     if (start !== end) {
       setExpr(expr.slice(0, start) + expr.slice(end));
-      window.requestAnimationFrame(() => el.setSelectionRange(start, start));
+      cursorRef.current = start;
+      if (el && (!isTouchLike || allowSystemKeyboard)) {
+        window.requestAnimationFrame(() => {
+          try {
+            el.setSelectionRange(start, start);
+          } catch {
+            // ignore
+          }
+        });
+      }
       return;
     }
     if (start === 0) return;
-    setExpr(expr.slice(0, start - 1) + expr.slice(end));
-    window.requestAnimationFrame(() => el.setSelectionRange(start - 1, start - 1));
+    const nextPos = start - 1;
+    cursorRef.current = nextPos;
+    setExpr(expr.slice(0, nextPos) + expr.slice(end));
+    if (el && (!isTouchLike || allowSystemKeyboard)) {
+      window.requestAnimationFrame(() => {
+        try {
+          el.setSelectionRange(nextPos, nextPos);
+        } catch {
+          // ignore
+        }
+      });
+    }
   };
 
   const handleClear = () => {
     setExpr('');
+    cursorRef.current = 0;
     setLastResult(null);
     setErrorMsg(null);
   };
@@ -351,25 +394,63 @@ export function ScientificCalculator({ onSendToPlotter }: ScientificCalculatorPr
                   </>
                 )}
               </div>
-              {activeDisplayedResult && (
-                <button
-                  type="button"
-                  onClick={() => void copyText('res', activeDisplayedResult)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-black/5 dark:hover:bg-white/10"
-                >
-                  {copiedKey === 'res' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  {copiedKey === 'res' ? 'Copié' : 'Copier'}
-                </button>
-              )}
+              <div className="flex items-center gap-1.5">
+                {isTouchLike && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAllowSystemKeyboard((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          window.setTimeout(() => inputRef.current?.focus(), 40);
+                        } else {
+                          inputRef.current?.blur();
+                        }
+                        return next;
+                      });
+                    }}
+                    title={allowSystemKeyboard ? 'Masquer le clavier du téléphone' : 'Afficher le clavier du téléphone'}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
+                      allowSystemKeyboard
+                        ? 'bg-[var(--tdbg-accent-soft)] text-[var(--tdbg-accent-link)]'
+                        : 'hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Keyboard className="h-3 w-3" />
+                    <span>{allowSystemKeyboard ? 'Clavier ON' : 'Clavier'}</span>
+                  </button>
+                )}
+                {activeDisplayedResult && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText('res', activeDisplayedResult)}
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    {copiedKey === 'res' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    {copiedKey === 'res' ? 'Copié' : 'Copier'}
+                  </button>
+                )}
+              </div>
             </div>
 
             <input
               ref={inputRef}
               type="text"
+              inputMode={allowSystemKeyboard ? 'text' : 'none'}
+              readOnly={isTouchLike && !allowSystemKeyboard}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               value={expr}
               onChange={(e) => {
                 setExpr(e.target.value);
+                cursorRef.current = e.target.selectionStart ?? e.target.value.length;
                 setErrorMsg(null);
+              }}
+              onClick={(e) => {
+                const pos = e.currentTarget.selectionStart;
+                if (pos !== null) cursorRef.current = pos;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
@@ -379,7 +460,7 @@ export function ScientificCalculator({ onSendToPlotter }: ScientificCalculatorPr
                   handleClear();
                 }
               }}
-              placeholder="ex: 2*sin(30) + ln(e^2) · 6.022e23 * 1.6e-19 · pH(0.01)"
+              placeholder="Utilisez les touches ci-dessous (ex: 2×sin(30)+ln(e²))"
               className="w-full bg-transparent font-mono text-[15px] sm:text-[17px] text-[#0D0D0D] placeholder:text-[#8E8E8E]/70 focus:outline-none dark:text-[#ECECEC]"
             />
 

@@ -2703,6 +2703,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         <div className="flex items-center gap-2">
           <HeaderToolsMenu
             onOpenPlotter={(tab) => {
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
               setPlotterTab(tab);
               setPlotterOpen(true);
             }}
