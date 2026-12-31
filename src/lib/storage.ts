@@ -107,6 +107,23 @@ export function loadProfile(): UserProfile {
       localStorage.setItem(blueAccentMigrationKey, '1');
       migrated = true;
     }
+    const resetPreBillingPlanKey = 'tdbg_reset_prebilling_plan_free_v1';
+    if (!localStorage.getItem(resetPreBillingPlanKey)) {
+      if (merged.plan !== 'free') {
+        merged.plan = 'free';
+      }
+      localStorage.setItem(resetPreBillingPlanKey, '1');
+      migrated = true;
+    }
+    if (
+      merged.plan !== 'free' &&
+      merged.plan !== 'standard' &&
+      merged.plan !== 'premium' &&
+      merged.plan !== 'ultimate'
+    ) {
+      merged.plan = 'free';
+      migrated = true;
+    }
     if (migrated) {
       localStorage.setItem(KEYS.profile, JSON.stringify(merged));
     }

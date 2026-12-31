@@ -998,7 +998,9 @@ export default function App() {
         <PricingModal
           currentPlan={profile.plan}
           userEmail={googleUser?.email || profile.email}
-          onSelectPlan={(plan: SubscriptionPlanId) => handleUpdateProfile({ plan })}
+          onSelectPlan={(plan: SubscriptionPlanId) => {
+            if (plan === 'free') handleUpdateProfile({ plan: 'free' });
+          }}
           onClose={() => setModal('none')}
         />
       )}
