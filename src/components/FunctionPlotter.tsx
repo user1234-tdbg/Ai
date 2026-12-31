@@ -233,6 +233,7 @@ const CURVE_COLORS = ['#2563EB', '#10A37F', '#EA580C', '#7C3AED'];
 
 export interface FunctionPlotterProps {
   initialExpressions?: string[];
+  initialTab?: 'plot' | 'calc';
   compact?: boolean;
   onClose?: () => void;
 }
@@ -249,13 +250,14 @@ function niceStep(range: number): number {
 
 export function FunctionPlotter({
   initialExpressions = ['x^2 - 2*x - 3'],
+  initialTab = 'plot',
   compact = false,
   onClose,
 }: FunctionPlotterProps) {
   const [expressions, setExpressions] = useState<string[]>(() =>
     initialExpressions.length > 0 ? initialExpressions.slice(0, 4) : ['x^2 - 2*x - 3']
   );
-  const [activeTab, setActiveTab] = useState<'plot' | 'calc'>('plot');
+  const [activeTab, setActiveTab] = useState<'plot' | 'calc'>(initialTab);
   const [xRange, setXRange] = useState(10); // [-xRange, xRange]
   const [hoverX, setHoverX] = useState<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);

@@ -57,6 +57,13 @@ export interface CitationSource {
   title?: string;
 }
 
+export interface SupportingImage {
+  url: string;
+  title: string;
+  sourceUrl?: string;
+  credit?: string;
+}
+
 export interface FusionColumnResult {
   id: string;
   engineName: string;
@@ -79,6 +86,7 @@ export interface ChatMessage {
   fallbackNotice?: string;
   thinkingLevel?: ThinkingLevel;
   sources?: CitationSource[];
+  images?: SupportingImage[];
   attachments?: Omit<Attachment, 'dataBase64'>[];
   fusionColumns?: FusionColumnResult[];
   imageDataUrl?: string;

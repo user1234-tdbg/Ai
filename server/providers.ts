@@ -4,9 +4,10 @@ import type {
   ModelEngineId,
   ProviderStatus,
   ResponseStyle,
+  SupportingImage,
   ThinkingLevel,
 } from '../src/types/tdbg.ts';
-import { performLiveWebSearch } from './webSearch.ts';
+import { fetchSupportingImages, performLiveWebSearch } from './webSearch.ts';
 
 let geminiClient: GoogleGenAI | null = null;
 let liveGeminiClient: GoogleGenAI | null = null;
@@ -351,6 +352,7 @@ export function buildSystemInstruction(opts: {
     'Use clean ChatGPT-style Markdown formatting (headings, tables, fenced code blocks with language identifiers). ALWAYS put a blank line before AND after every heading (`###`, `####`), horizontal rule (`---`), bullet list (`* ` or `- `), numbered list (`1. `, `2. `), table, and `$$` display equation — NEVER glue headings, bullets, numbers, or `---` directly to prose. For ANY mathematical, physical, or chemical formula or equation, ALWAYS output spotless ChatGPT-style KaTeX LaTeX:\n- Inline expressions: use `$...$` with NO spaces inside delimiters (e.g. `$x^2 \\cos(x)$`, `$]-\\infty ; 1[$`, `$\\vec{F} = m\\vec{a}$`, `$\\ce{H2SO4}$`, `$v = 12\\,\\mathrm{m\\cdot s^{-1}}$`). ALWAYS put a space after closing `$` before the next word or letter.\n- Block equations: place `$$` ALONE on its own line with a blank line BEFORE and AFTER.\n- Use `\\begin{aligned}...\\end{aligned}` inside `$$...$$` for multi-line derivations (NEVER use `\\begin{align}`, `\\begin{align*}`, `\\begin{equation}`, or `\\begin{eqnarray}`).\n- For piecewise functions/systems, ALWAYS balance `\\begin{cases}...\\end{cases}` completely.\n- TABLES & TABLEAUX DE VARIATIONS (CRITICAL): NEVER put ANY table, sign table, variation table, Markdown pipe table, ASCII grid, `tkz-tab`, or `\\begin{array}`/`\\begin{tabular}` inside a code block (```latex, ```text, ```ascii, ```markdown, or ```)! Always output:\n  • For general comparison/data tables: a clean GFM Markdown pipe table directly in the text (no backticks).\n  • For French sign or variation tables (tableaux de signes / tableaux de variations): use a clean `variation` block formatted like:\n    ```variation\n    x     | -\\infty    -1      1    +\\infty\n    f\'(x) |     +      0   -   0      +\n    f(x)  | -\\infty ↗  4   ↘   0  ↗ +\\infty\n    ```\n    (use `||` for forbidden values/asymptotes, `0` for roots, `+`/`-` for signs, and `↗`/`↘` for variations — the app renders it natively with real textbook diagonal arrows and double bars!).\n  • Alternatively, write a clean GFM Markdown table directly (no code fence).\n- Box final answers with `\\boxed{...}` inside `$$...$$`.\n- Write French intervals cleanly (`$]-\\infty ; 1[$`, `$[0 ; +\\infty[$`), vectors with `\\vec{...}`, chemistry with `\\ce{...}` or `\\mathrm{...}`, and SI units with `\\,\\mathrm{...}`.\n- Never drop backslashes before `\\quad`, `\\qquad`, `\\frac`, `\\sqrt`, `\\infty`, `\\vec`, `\\text`, `\\mathrm`, `\\ce`, `\\boxed`, `\\times`, `\\cdot`. Never leave unmatched `$` or `$$`.',
     'INTERACTIVE MATH CURVES: Whenever the user asks to trace, plot, draw, or visualize a mathematical function graph (e.g. "trace la courbe", "représentation graphique", "plot"), include a fenced `plot` code block containing 1 to 4 plain expressions (one per line, using standard math syntax like `x^2 - 2*x - 3`, `sin(x)`, `1/(x-1)`, `exp(-x)`). The app renders it as an interactive curve right inside the reply.',
     'INLINE WEB CITATIONS: When live web search sources are supplied in context, cite factual claims inline using `[1]`, `[2]`, etc. matching the source order (do not fabricate source numbers).',
+    'ULTRA-FAST DIRECT START & WEBSITE LINKS: Begin answering immediately on the very first line with zero empty preamble ("Bien sûr", "Voici", etc.). Whenever the user asks about, mentions, or wants to visit a website, online platform, portal, university site, bank, government service, app, or online tool, ALWAYS display its real clickable official link in Markdown (e.g. `[CampusFaso](https://www.campusfaso.bf)` or `[YouTube](https://www.youtube.com)`) so one tap opens it directly in the browser. Prefer URLs supplied in `[LIENS OFFICIELS DE SITES WEB VÉRIFIÉS]` or search results; never invent deep URL paths.',
   ];
 
   if (opts.customInstructions?.trim()) {
@@ -435,6 +437,75 @@ export function needsFreshWebSearch(prompt: string): boolean {
     return true;
   }
   return false;
+}
+
+/**
+ * ChatGPT-like smart auto-search: enables live web search + citations on factual,
+ * informational, cultural, historical, scientific, geographic, local, and news questions,
+ * while keeping greetings, pure math, coding, translations, and rewrites ultra-fast without useless search.
+ */
+export function shouldAutoSearchForQuestion(prompt: string): boolean {
+  if (needsFreshWebSearch(prompt)) return true;
+
+  const raw = (prompt || '').trim();
+  if (!raw || raw.length < 5) return false;
+  const p = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+
+  // Skip greetings / small talk / short acknowledgments
+  if (
+    /^(?:bonjour|bonsoir|salut|coucou|hello|hi|hey|yo|merci|thanks|thank you|ok|okay|d[' ]?accord|super|genial|parfait|cool|oui|non|ca va|comment vas[- ]?tu|au revoir|bye|a bientot|bonne nuit|bonne journee)[\s!?.]*$/.test(
+      p
+    )
+  ) {
+    return false;
+  }
+
+  // Skip pure math expressions / school algebra exercises
+  if (
+    /^\s*[0-9\s+\-*/^=().,xXyY]+\s*[=?]?\s*$/.test(p) ||
+    /\b(?:resous|resoudre|equation|inequation|derivee|integrale|primitive|tableau de variation|tableau de signe|factorise|developpe|simplifie|pgcd|ppcm|systeme d[' ]?equation|matrice|polynome|suite arithmetique|suite geometrique)\b/.test(
+      p
+    )
+  ) {
+    return false;
+  }
+
+  // Skip pure coding / debugging / dev prompts
+  if (
+    /```/.test(raw) ||
+    /\b(?:ecris un code|ecris un script|corrige ce code|fonction\s+(?:js|ts|python|php|java)|page html|composant react|requete sql|regex|bug\b|erreur de compilation|debug|refactor|tailwind|typescript|javascript)\b/.test(
+      p
+    )
+  ) {
+    return false;
+  }
+
+  // Skip pure text transforms, drafting, translation, fiction, or image generation
+  if (
+    /\b(?:traduis|traduire|translate|reformule|corrige (?:l[' ]?orthographe|ce texte|ma phrase|la grammaire)|resume ce texte|ecris (?:un|une) (?:mail|email|lettre|cv|poeme|histoire|roman|discours|slogan|message|contrat)|redige (?:un|une) (?:mail|email|lettre|cv|contrat)|genere (?:une|un) (?:image|photo|logo|affiche|illustration)|dessine|peins|cree (?:une|un) (?:image|photo|logo|illustration|affiche))\b/.test(
+      p
+    )
+  ) {
+    return false;
+  }
+
+  // Skip tiny single-word/two-word commands
+  const words = p.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length === 1 && p.length < 4) return false;
+  if (
+    words.length <= 2 &&
+    /^(?:continue|suite|encore|plus|detaille|resume|pourquoi|comment|oui|non|exact|merci|ok|super|d[' ]?accord)$/.test(
+      p
+    )
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 export interface NormalizedMessage {
@@ -591,9 +662,12 @@ export async function streamGeminiResponse(opts: {
   systemInstruction: string;
   thinkingLevel: ThinkingLevel;
   useWebSearch: boolean;
+  strictRecency?: boolean;
+  enableImages?: boolean;
   model?: string;
   onDelta: (text: string) => void;
   onSources: (sources: CitationSource[]) => void;
+  onImages?: (images: SupportingImage[]) => void;
   signal?: AbortSignal;
 }): Promise<string> {
   const ai = getGeminiClient();
@@ -730,11 +804,6 @@ export async function streamGeminiResponse(opts: {
     return '';
   };
 
-  if (!opts.useWebSearch) {
-    return runWithResilience(opts.systemInstruction, false);
-  }
-
-  // Primary (blazing fast, <1s, zero quota/429): Google News RSS + Wikipedia API in parallel
   const lastUserQuery =
     [...opts.messages].reverse().find((m) => m.role === 'user')?.content || '';
   const langHint = /English/i.test(opts.systemInstruction)
@@ -742,32 +811,159 @@ export async function streamGeminiResponse(opts: {
     : /Spanish/i.test(opts.systemInstruction)
     ? 'es'
     : 'fr';
-  const liveSearch = await performLiveWebSearch(lastUserQuery, langHint).catch(() => ({
-    contextText: '',
-    sources: [] as CitationSource[],
-    results: [],
-  }));
 
-  if (liveSearch.results.length > 0) {
-    opts.onSources(liveSearch.sources);
-    const effectiveSystem = `${opts.systemInstruction}\n\n${liveSearch.contextText}`;
-    return runWithResilience(effectiveSystem, false);
-  }
+  // Fast parallel context-aware entity resolver: identifies the EXACT person, place, object,
+  // or concept to illustrate (even for indirect questions like "Qui a peint la Joconde ?" or follow-ups).
+  // Runs completely in parallel with text streaming — 0ms added to first token latency!
+  const resolveVisualEntities = async (): Promise<string[] | undefined> => {
+    try {
+      const recentContext = opts.messages
+        .slice(-3, -1)
+        .map((m) => `${m.role === 'user' ? 'U' : 'A'}: ${m.content.slice(0, 160)}`)
+        .join('\n');
+      const prompt = [
+        recentContext ? `Contexte récent:\n${recentContext}\n` : '',
+        `Question actuelle: "${lastUserQuery.slice(0, 260)}"`,
+        'Donne uniquement 1 ou 2 titres exacts d’articles Wikipédia (personne, lieu, monument, animal, objet, plat, phénomène précis) qui illustrent EXACTEMENT la question, séparés par "|". Si aucune photo réelle précise ne convient (question abstraite, conseil, code, site web, salutation, calcul), réponds exactement: NONE',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-  // Secondary (only when RSS + Wikipedia returned zero hits): single bounded native search attempt (4.5s max)
-  const groundedDirective = `${opts.systemInstruction}\n\nRECHERCHE WEB EN DIRECT ACTIVÉE : Utilise l'outil google_search pour vérifier rapidement les faits récents et réponds avec la date et les sources.`;
-  try {
-    const groundedText = await runWithResilience(groundedDirective, true);
-    if (groundedText.trim() || opts.signal?.aborted) {
-      return groundedText;
+      const res = await Promise.race([
+        ai.interactions.create({
+          model: GEMINI_FAST_MODEL,
+          input: prompt,
+          generation_config: { thinking_level: 'minimal' },
+          store: false,
+        }),
+        new Promise<null>((resolve) => {
+          const t = setTimeout(() => resolve(null), 650);
+          t.unref?.();
+        }),
+      ]);
+      if (!res) return undefined;
+      const raw = (res.output_text || extractTextFromInteraction(res) || '').trim();
+      if (!raw || /^none$/i.test(raw) || /\bNONE\b/.test(raw)) return [];
+      const cleaned = raw
+        .replace(/["«»`*]/g, '')
+        .split(/[|\n]+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2 && s.length <= 70 && !/^none$/i.test(s))
+        .slice(0, 2);
+      return cleaned.length > 0 ? cleaned : [];
+    } catch {
+      return undefined;
     }
-  } catch (err) {
-    if (opts.signal?.aborted) return '';
-    console.warn('[TDBG] Bounded native google_search skipped/failed:', err);
+  };
+
+  // Launch supporting image lookup completely in parallel so text streaming never stalls waiting for images.
+  let imagesEmitted = false;
+  const imageTask: Promise<void> =
+    opts.enableImages && opts.onImages && lastUserQuery.trim().length > 0
+      ? (async () => {
+          try {
+            const entities = await resolveVisualEntities();
+            // Explicitly skip images if the context resolver judged no visual photo is appropriate
+            if (Array.isArray(entities) && entities.length === 0) return;
+            const imgs = await fetchSupportingImages(lastUserQuery, langHint, 4, entities);
+            if (!opts.signal?.aborted && !imagesEmitted && imgs.length > 0) {
+              imagesEmitted = true;
+              opts.onImages?.(imgs);
+            }
+          } catch {
+            // Non-fatal: never interrupt text streaming
+          }
+        })()
+      : Promise.resolve();
+
+  const waitBrief = (task: Promise<unknown>, ms: number) =>
+    Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, ms);
+        t.unref?.();
+      }),
+    ]);
+
+  let sourcesEmitted = false;
+  const emitSourcesOnce = (sources: CitationSource[]) => {
+    if (!opts.signal?.aborted && !sourcesEmitted && sources.length > 0) {
+      sourcesEmitted = true;
+      opts.onSources(sources);
+    }
+  };
+
+  const finishWithPending = async (text: string, extraTask?: Promise<unknown>): Promise<string> => {
+    if (!opts.signal?.aborted) {
+      const pending: Promise<unknown>[] = [];
+      if (opts.enableImages && !imagesEmitted) pending.push(imageTask);
+      if (extraTask && !sourcesEmitted) pending.push(extraTask);
+      if (pending.length > 0) {
+        await waitBrief(Promise.allSettled(pending), 320);
+      }
+    }
+    return text;
+  };
+
+  if (!opts.useWebSearch) {
+    const out = await runWithResilience(opts.systemInstruction, false);
+    return finishWithPending(out);
   }
 
-  // Guaranteed fast final response so news questions never return empty
-  return runWithResilience(opts.systemInstruction, false);
+  // Start live web search immediately and race it against a tight 650ms first-token budget.
+  // Cache hits (<1ms) and fast responses ground from token #1; slower lookups still emit sources live while streaming!
+  const emptySearch = { contextText: '', sources: [] as CitationSource[], results: [] as unknown[] };
+  let searchResolved = false;
+  const searchPromise = performLiveWebSearch(lastUserQuery, langHint)
+    .then((res) => {
+      searchResolved = true;
+      if (res.sources.length > 0) {
+        emitSourcesOnce(res.sources);
+      }
+      return res;
+    })
+    .catch(() => {
+      searchResolved = true;
+      return emptySearch;
+    });
+
+  const fastSearch = await Promise.race([
+    searchPromise,
+    new Promise<null>((resolve) => {
+      const t = setTimeout(() => resolve(null), 650);
+      t.unref?.();
+    }),
+  ]);
+
+  if (fastSearch && fastSearch.contextText) {
+    const effectiveSystem = `${opts.systemInstruction}\n\n${fastSearch.contextText}`;
+    const out = await runWithResilience(effectiveSystem, false);
+    return finishWithPending(out);
+  }
+
+  // If search didn't finish within 650ms, start streaming IMMEDIATELY (zero lag!) while sources arrive live.
+  if (!searchResolved) {
+    const out = await runWithResilience(opts.systemInstruction, false);
+    return finishWithPending(out, searchPromise);
+  }
+
+  // Secondary (only for explicit recency/news queries when RSS + Wikipedia returned zero hits)
+  if (opts.strictRecency) {
+    const groundedDirective = `${opts.systemInstruction}\n\nRECHERCHE WEB EN DIRECT ACTIVÉE : Utilise l'outil google_search pour vérifier rapidement les faits récents et réponds avec la date et les sources.`;
+    try {
+      const groundedText = await runWithResilience(groundedDirective, true);
+      if (groundedText.trim() || opts.signal?.aborted) {
+        return finishWithPending(groundedText);
+      }
+    } catch (err) {
+      if (opts.signal?.aborted) return '';
+      console.warn('[TDBG] Bounded native google_search skipped/failed:', err);
+    }
+  }
+
+  // Guaranteed fast final response so questions never return empty
+  const fallbackOut = await runWithResilience(opts.systemInstruction, false);
+  return finishWithPending(fallbackOut);
 }
 
 /** Fast real-time grounded web search helper used by Voice Mode (Live API tool call) */

@@ -23,12 +23,14 @@ import {
   needsFreshWebSearch,
   performGroundedWebSearch,
   routeExpertMode,
+  shouldAutoSearchForQuestion,
   streamAnthropicResponse,
   streamGeminiResponse,
   streamOpenAIResponse,
   type NormalizedAttachment,
   type NormalizedMessage,
 } from './providers.ts';
+import { shouldFetchSupportingImages } from './webSearch.ts';
 import {
   extractFileContent,
   UserFacingFileError,
@@ -630,14 +632,33 @@ app.post('/api/chat', enforceDailyQuota('message'), async (req, res) => {
       .reverse()
       .find((m) => m.role === 'user')?.content || '';
     const isShortFollowUp = lastUserPrompt.trim().length < 48 && /\b(et|suite|ensuite|plus|detail|details|source|sources|hier|aujourd|vraiment|encore|confirme|verifie)\b/i.test(lastUserPrompt);
-    const autoFreshNeeded =
+    const strictRecency =
+      needsFreshWebSearch(lastUserPrompt) ||
+      (isShortFollowUp && needsFreshWebSearch(prevUserPrompt));
+    const autoSearchAllowed =
       autoWebSearch !== false &&
-      (needsFreshWebSearch(lastUserPrompt) ||
-        (isShortFollowUp && needsFreshWebSearch(prevUserPrompt)));
+      (attachments.length === 0 || strictRecency) &&
+      (effectiveMode === 'auto' ||
+        effectiveMode === 'gemini' ||
+        effectiveMode === 'research' ||
+        effectiveMode === 'gauth' ||
+        strictRecency);
+    const autoSearchNeeded =
+      autoSearchAllowed &&
+      (strictRecency ||
+        shouldAutoSearchForQuestion(lastUserPrompt) ||
+        (isShortFollowUp && shouldAutoSearchForQuestion(prevUserPrompt)));
 
     const enableSearch = Boolean(
-      useWebSearch || effectiveMode === 'research' || autoFreshNeeded
+      useWebSearch || effectiveMode === 'research' || autoSearchNeeded
     );
+    const enableImages =
+      attachments.length === 0 &&
+      (effectiveMode === 'auto' ||
+        effectiveMode === 'gemini' ||
+        effectiveMode === 'research' ||
+        effectiveMode === 'gauth') &&
+      shouldFetchSupportingImages(lastUserPrompt);
     const catalog = getProviderCatalog();
     const modeInfo = catalog.find((m) => m.id === effectiveMode);
 
@@ -693,6 +714,7 @@ app.post('/api/chat', enforceDailyQuota('message'), async (req, res) => {
       providerLabel,
       fallbackNotice,
       webSearchActive: enableSearch && usedProvider === 'gemini',
+      imagesActive: enableImages && usedProvider === 'gemini',
     });
 
     if (usedProvider === 'openai') {
@@ -716,10 +738,13 @@ app.post('/api/chat', enforceDailyQuota('message'), async (req, res) => {
         systemInstruction,
         thinkingLevel: safeLevel,
         useWebSearch: enableSearch,
+        strictRecency,
+        enableImages,
         model: selectedGeminiModel,
         signal: abortController.signal,
         onDelta: (text) => writeSSE(res, 'delta', { text }),
         onSources: (sources) => writeSSE(res, 'sources', { sources }),
+        onImages: (images) => writeSSE(res, 'images', { images }),
       });
     }
 

@@ -67,6 +67,7 @@ import type {
   ModelEngineId,
   ProjectFolder,
   StoredFileRecord,
+  SupportingImage,
   ThinkingLevel,
   UserProfile,
 } from '../types/tdbg.ts';
@@ -74,6 +75,7 @@ import type { GoogleAccountInfo } from '../lib/auth.ts';
 import type { ActiveChatMode } from './ChatGPTSidebar.tsx';
 import { MarkdownRenderer, MathText } from './MarkdownRenderer.tsx';
 import { GeneratedImageCard, TdbgImageSkeleton } from './GeneratedImageCard.tsx';
+import { SupportingImagesStrip } from './SupportingImagesStrip.tsx';
 import {
   AttachmentViewerModal,
   attachmentToViewerItem,
@@ -93,6 +95,7 @@ import { ComposerPlusMenu } from './ComposerPlusMenu.tsx';
 import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { CanvasEditorModal } from './CanvasEditorModal.tsx';
 import { FunctionPlotter } from './FunctionPlotter.tsx';
+import { HeaderToolsMenu } from './HeaderToolsMenu.tsx';
 import { exportContentToPdf, exportMarkdownToDocx } from '../lib/documentExport.ts';
 import { compressImageForStorage } from '../lib/imageGallery.ts';
 import type { LiveTranscriptTurn } from '../lib/liveVoice.ts';
@@ -251,6 +254,7 @@ function buildConversationSummary(title: string | undefined, msgs: ChatMessage[]
 interface StreamState {
   content: string;
   sources: CitationSource[];
+  images: SupportingImage[];
   fusionColumns?: FusionColumnResult[];
   statusLabel?: string;
   isCreatingImage?: boolean;
@@ -538,6 +542,13 @@ const ChatMessageList = memo(function ChatMessageList({
                   />
                 )}
 
+                {!msg.imageDataUrl && msg.images && msg.images.length > 0 && (
+                  <SupportingImagesStrip
+                    images={msg.images}
+                    onOpenAttachments={onOpenAttachments}
+                  />
+                )}
+
                 {(!msg.imageDataUrl ||
                   msg.isError ||
                   (msg.content.trim().length > 0 &&
@@ -771,6 +782,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     sources?: CitationSource[];
   } | null>(null);
   const [plotterOpen, setPlotterOpen] = useState(false);
+  const [plotterTab, setPlotterTab] = useState<'plot' | 'calc'>('plot');
   const [exportingWordId, setExportingWordId] = useState<string | null>(null);
   const [greetingVariant] = useState<number>(() => Math.floor(Math.random() * 4));
 
@@ -949,7 +961,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       return;
     }
     const elapsed = now - lastFlushRef.current;
-    if (elapsed >= 38) {
+    if (elapsed >= 18) {
       commitFlush();
       return;
     }
@@ -957,7 +969,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitFlush();
-      }, Math.max(16, 38 - elapsed));
+      }, Math.max(8, 18 - elapsed));
     }
   };
 
@@ -1189,6 +1201,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const startState: StreamState = {
       content: '',
       sources: [],
+      images: [],
       isCreatingImage: wantsPureImage || wantsIllustratedExplanation,
       imageAspectRatio: effectiveAspectRatio,
       statusLabel:
@@ -1428,6 +1441,9 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               } else if (event === 'sources' && Array.isArray(data.sources)) {
                 buf.sources = data.sources;
                 scheduleFlush();
+              } else if (event === 'images' && Array.isArray(data.images)) {
+                buf.images = data.images;
+                scheduleFlush();
               } else if (event === 'error') {
                 throw new Error(data.error || 'Erreur pendant la réponse.');
               }
@@ -1534,6 +1550,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
         resolvedModelName: buf?.resolvedModelName || effectiveModeObj.name,
         thinkingLevel: savedThinkingLevel,
         sources: buf?.sources.length ? buf.sources : undefined,
+        images: buf?.images.length ? buf.images : undefined,
         fusionColumns: buf?.fusionColumns,
         imageDataUrl: generatedImageUrl,
         isError: hadError || (!userAborted && !buf?.content?.trim()),
@@ -1688,8 +1705,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               continue;
             }
             let replyText = '';
+            let replySources: CitationSource[] = [];
+            let replyImages: SupportingImage[] = [];
             await consumeSSE(resp, (event, data) => {
               if (event === 'delta' && data.text) replyText += data.text;
+              else if (event === 'sources' && Array.isArray(data.sources)) replySources = data.sources;
+              else if (event === 'images' && Array.isArray(data.images)) replyImages = data.images;
             });
             removeOfflineMessage(item.msgId);
             if (replyText.trim()) {
@@ -1723,6 +1744,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                     content: replyText,
                     createdAt: Date.now(),
                     resolvedModelName: 'TDBG AI',
+                    sources: replySources.length ? replySources : undefined,
+                    images: replyImages.length ? replyImages : undefined,
                   },
                 ],
               });
@@ -2678,15 +2701,39 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
         {/* Right Header Actions (exact ChatGPT logged-out Se connecter / S'inscrire buttons) */}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setPlotterOpen(true)}
-            title="Traceur de courbes & Calculatrice scientifique (Maths, Physique, Chimie)"
-            className="inline-flex items-center gap-1.5 rounded-full border border-black/10 px-2.5 py-1.5 text-[13px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 dark:border-white/12 dark:text-[#ECECEC] dark:hover:bg-[#2F2F2F] whitespace-nowrap"
-          >
-            <LineChart className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Courbe &amp; Calc</span>
-          </button>
+          <HeaderToolsMenu
+            onOpenPlotter={(tab) => {
+              setPlotterTab(tab);
+              setPlotterOpen(true);
+            }}
+            webSearch={webSearch}
+            onToggleWebSearch={() => setWebSearch((v) => !v)}
+            deepAnalysis={deepAnalysis}
+            onToggleDeepAnalysis={() => setDeepAnalysis((v) => !v)}
+            imageMode={imageMode}
+            onToggleImageMode={() => setImageMode((v) => !v)}
+            onOpenVoice={() => void openLiveVoice()}
+            onNewChat={onNewChat}
+            hasAssistantReply={localMessages.some((m) => m.role === 'assistant' && m.content.trim().length > 0)}
+            onOpenCanvas={() => {
+              const lastReply = [...localMessages]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.content.trim().length > 0);
+              if (lastReply) handleOpenCanvas(lastReply);
+            }}
+            onExportPdf={() => {
+              const lastReply = [...localMessages]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.content.trim().length > 0);
+              if (lastReply) handleExportPdf(lastReply, null);
+            }}
+            onExportWord={() => {
+              const lastReply = [...localMessages]
+                .reverse()
+                .find((m) => m.role === 'assistant' && m.content.trim().length > 0);
+              if (lastReply) handleExportWord(lastReply);
+            }}
+          />
           <PWAInstallButton />
           {activeMode !== 'about' && shareMessages.length > 0 && (
             <button
@@ -2868,6 +2915,13 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                       </div>
                     )}
 
+                    {!liveStream.isCreatingImage && liveStream.images.length > 0 && (
+                      <SupportingImagesStrip
+                        images={liveStream.images}
+                        onOpenAttachments={handleOpenAttachments}
+                      />
+                    )}
+
                     {liveStream.content ? (
                       <div>
                         <MarkdownRenderer content={liveStream.content} sources={liveStream.sources} />
@@ -2881,6 +2935,30 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                         )}
                       </div>
                     ) : null}
+
+                    {liveStream.sources.length > 0 && (
+                      <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                        {liveStream.sources
+                          .filter((src) => typeof src?.url === 'string' && /^https?:\/\//i.test(src.url.trim()))
+                          .map((src) => {
+                            const safeUrl = src.url.trim();
+                            return (
+                              <a
+                                key={safeUrl}
+                                href={safeUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex max-w-[260px] items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[#5D5D5D] transition-colors hover:bg-black/5 hover:text-[#0D0D0D] dark:border-white/10 dark:text-[#B4B4B4] dark:hover:bg-white/8 dark:hover:text-[#ECECEC]"
+                              >
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  {src.title || safeUrl.replace(/^https?:\/\//, '')}
+                                </span>
+                              </a>
+                            );
+                          })}
+                      </div>
+                    )}
                   </article>
                 )}
               </div>
@@ -2974,7 +3052,11 @@ export const ChatGPTMain = memo(function ChatGPTMain({
           aria-label="Traceur de courbes mathématiques interactif"
         >
           <div className="w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
-            <FunctionPlotter onClose={() => setPlotterOpen(false)} />
+            <FunctionPlotter
+              key={plotterTab}
+              initialTab={plotterTab}
+              onClose={() => setPlotterOpen(false)}
+            />
           </div>
         </div>
       )}

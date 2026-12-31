@@ -3,7 +3,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import katex from 'katex';
-import { Check, Code2, Copy, Download, Eye } from 'lucide-react';
+import { Check, Code2, Copy, Download, ExternalLink, Eye } from 'lucide-react';
 import { FunctionPlotter } from './FunctionPlotter.tsx';
 import {
   VariationTableCard,
@@ -842,14 +842,27 @@ const MARKDOWN_COMPONENTS: Components = {
     const safeHref =
       typeof href === 'string' && /^https?:\/\//i.test(href) ? href : undefined;
     if (!safeHref) return <span>{children}</span>;
+    const childText =
+      typeof children === 'string'
+        ? children.trim()
+        : Array.isArray(children) && children.every((c) => typeof c === 'string')
+        ? children.join('').trim()
+        : '';
+    const isCitationBadge = /^\[\d+\]$/.test(childText) || /^\d{1,2}$/.test(childText);
     return (
       <a
         href={safeHref}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-[#2E7D6B] underline decoration-[#2E7D6B]/40 underline-offset-2 hover:decoration-[#2E7D6B] dark:text-[#78B8A7] dark:decoration-[#78B8A7]/40 dark:hover:decoration-[#78B8A7]"
+        title={safeHref}
+        className={
+          isCitationBadge
+            ? 'text-[#2E7D6B] underline decoration-[#2E7D6B]/40 underline-offset-2 hover:decoration-[#2E7D6B] dark:text-[#78B8A7] dark:decoration-[#78B8A7]/40 dark:hover:decoration-[#78B8A7]'
+            : 'inline-flex items-center gap-0.5 break-all font-medium text-[#2E7D6B] underline decoration-[#2E7D6B]/45 underline-offset-2 transition-colors hover:decoration-[#2E7D6B] dark:text-[#78B8A7] dark:decoration-[#78B8A7]/45 dark:hover:decoration-[#78B8A7]'
+        }
       >
-        {children}
+        <span>{children}</span>
+        {!isCitationBadge && <ExternalLink className="inline h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />}
       </a>
     );
   },
