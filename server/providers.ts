@@ -12,6 +12,7 @@ import { fetchSupportingImages, performLiveWebSearch } from './webSearch.ts';
 let geminiClient: GoogleGenAI | null = null;
 let liveGeminiClient: GoogleGenAI | null = null;
 let liveTokenGeminiClient: GoogleGenAI | null = null;
+const entityCache = new Map<string, { expiresAt: number; entities: string[] }>();
 
 export function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -812,19 +813,23 @@ export async function streamGeminiResponse(opts: {
     ? 'es'
     : 'fr';
 
-  // Fast parallel context-aware entity resolver: identifies the EXACT person, place, object,
-  // or concept to illustrate (even for indirect questions like "Qui a peint la Joconde ?" or follow-ups).
-  // Runs completely in parallel with text streaming — 0ms added to first token latency!
+  // Fast parallel context-aware entity resolver (cached in memory for 0ms repeat hits!):
+  // identifies 1–2 EXACT canonical Wikipedia entities. Never blocks first text token!
   const resolveVisualEntities = async (): Promise<string[] | undefined> => {
+    const cacheKey = `${langHint}:${lastUserQuery.trim().toLowerCase().slice(0, 140)}`;
+    const cached = entityCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.entities;
+    }
     try {
       const recentContext = opts.messages
         .slice(-3, -1)
-        .map((m) => `${m.role === 'user' ? 'U' : 'A'}: ${m.content.slice(0, 160)}`)
+        .map((m) => `${m.role === 'user' ? 'U' : 'A'}: ${m.content.slice(0, 120)}`)
         .join('\n');
       const prompt = [
-        recentContext ? `Contexte récent:\n${recentContext}\n` : '',
-        `Question actuelle: "${lastUserQuery.slice(0, 260)}"`,
-        'Donne uniquement 1 ou 2 titres exacts d’articles Wikipédia (personne, lieu, monument, animal, objet, plat, phénomène précis) qui illustrent EXACTEMENT la question, séparés par "|". Si aucune photo réelle précise ne convient (question abstraite, conseil, code, site web, salutation, calcul), réponds exactement: NONE',
+        recentContext ? `Contexte:\n${recentContext}` : '',
+        `Question: "${lastUserQuery.slice(0, 220)}"`,
+        'Réponds uniquement par 1 titre exact d’article Wikipédia (ou 2 séparés par "|" si deux sujets distincts, ex: auteur|œuvre). Si aucune photo précise ne convient (conseil, code, site web, abstrait, calcul, salutation), réponds: NONE',
       ]
         .filter(Boolean)
         .join('\n');
@@ -837,35 +842,42 @@ export async function streamGeminiResponse(opts: {
           store: false,
         }),
         new Promise<null>((resolve) => {
-          const t = setTimeout(() => resolve(null), 650);
+          const t = setTimeout(() => resolve(null), 500);
           t.unref?.();
         }),
       ]);
       if (!res) return undefined;
       const raw = (res.output_text || extractTextFromInteraction(res) || '').trim();
-      if (!raw || /^none$/i.test(raw) || /\bNONE\b/.test(raw)) return [];
+      if (!raw || /^none$/i.test(raw) || /\bNONE\b/.test(raw)) {
+        entityCache.set(cacheKey, { expiresAt: Date.now() + 600_000, entities: [] });
+        return [];
+      }
       const cleaned = raw
         .replace(/["«»`*]/g, '')
         .split(/[|\n]+/)
         .map((s) => s.trim())
         .filter((s) => s.length >= 2 && s.length <= 70 && !/^none$/i.test(s))
         .slice(0, 2);
-      return cleaned.length > 0 ? cleaned : [];
+      if (entityCache.size >= 120) {
+        const oldestKey = entityCache.keys().next().value;
+        if (oldestKey) entityCache.delete(oldestKey);
+      }
+      entityCache.set(cacheKey, { expiresAt: Date.now() + 600_000, entities: cleaned });
+      return cleaned;
     } catch {
       return undefined;
     }
   };
 
-  // Launch supporting image lookup completely in parallel so text streaming never stalls waiting for images.
+  // Launch supporting image lookup completely in parallel (max 2 crisp, exact photos!).
   let imagesEmitted = false;
   const imageTask: Promise<void> =
     opts.enableImages && opts.onImages && lastUserQuery.trim().length > 0
       ? (async () => {
           try {
             const entities = await resolveVisualEntities();
-            // Explicitly skip images if the context resolver judged no visual photo is appropriate
             if (Array.isArray(entities) && entities.length === 0) return;
-            const imgs = await fetchSupportingImages(lastUserQuery, langHint, 4, entities);
+            const imgs = await fetchSupportingImages(lastUserQuery, langHint, 3, entities);
             if (!opts.signal?.aborted && !imagesEmitted && imgs.length > 0) {
               imagesEmitted = true;
               opts.onImages?.(imgs);
@@ -899,7 +911,7 @@ export async function streamGeminiResponse(opts: {
       if (opts.enableImages && !imagesEmitted) pending.push(imageTask);
       if (extraTask && !sourcesEmitted) pending.push(extraTask);
       if (pending.length > 0) {
-        await waitBrief(Promise.allSettled(pending), 320);
+        await waitBrief(Promise.allSettled(pending), 180);
       }
     }
     return text;
@@ -910,8 +922,10 @@ export async function streamGeminiResponse(opts: {
     return finishWithPending(out);
   }
 
-  // Start live web search immediately and race it against a tight 650ms first-token budget.
-  // Cache hits (<1ms) and fast responses ground from token #1; slower lookups still emit sources live while streaming!
+  // Start live web search immediately in parallel.
+  // - For non-recency factual questions: wait only 80ms (instant cache hit!), then stream immediately with ZERO lag
+  //   while sources & official links pop in live!
+  // - For explicit recency/news/website queries: allow up to 300ms before starting so token #1 stays ultra-fast.
   const emptySearch = { contextText: '', sources: [] as CitationSource[], results: [] as unknown[] };
   let searchResolved = false;
   const searchPromise = performLiveWebSearch(lastUserQuery, langHint)
@@ -927,10 +941,11 @@ export async function streamGeminiResponse(opts: {
       return emptySearch;
     });
 
+  const preStreamBudgetMs = opts.strictRecency ? 300 : 80;
   const fastSearch = await Promise.race([
     searchPromise,
     new Promise<null>((resolve) => {
-      const t = setTimeout(() => resolve(null), 650);
+      const t = setTimeout(() => resolve(null), preStreamBudgetMs);
       t.unref?.();
     }),
   ]);
@@ -941,7 +956,7 @@ export async function streamGeminiResponse(opts: {
     return finishWithPending(out);
   }
 
-  // If search didn't finish within 650ms, start streaming IMMEDIATELY (zero lag!) while sources arrive live.
+  // Start streaming IMMEDIATELY (ultra-fast first token!) while sources & images arrive live.
   if (!searchResolved) {
     const out = await runWithResilience(opts.systemInstruction, false);
     return finishWithPending(out, searchPromise);
@@ -961,7 +976,6 @@ export async function streamGeminiResponse(opts: {
     }
   }
 
-  // Guaranteed fast final response so questions never return empty
   const fallbackOut = await runWithResilience(opts.systemInstruction, false);
   return finishWithPending(fallbackOut);
 }

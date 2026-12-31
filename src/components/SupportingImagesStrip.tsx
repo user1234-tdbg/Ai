@@ -49,16 +49,14 @@ export function SupportingImagesStrip({
 
   const gridCols =
     visible.length === 1
-      ? 'grid-cols-1 max-w-[360px]'
+      ? 'grid-cols-1 max-w-[290px]'
       : visible.length === 2
-      ? 'grid-cols-2 max-w-[540px]'
-      : visible.length === 3
-      ? 'grid-cols-2 sm:grid-cols-3'
-      : 'grid-cols-2 sm:grid-cols-4';
+      ? 'grid-cols-2 max-w-[460px]'
+      : 'grid-cols-3 max-w-[600px]';
 
   return (
     <div
-      className={`mb-3 grid gap-2 ${gridCols}`}
+      className={`mb-2.5 grid gap-1.5 sm:gap-2 ${gridCols}`}
       aria-label="Images d’appui liées à la réponse"
     >
       {visible.map((img, idx) => (
@@ -69,7 +67,11 @@ export function SupportingImagesStrip({
           title={`${img.title} — Cliquer pour ouvrir en plein écran et zoomer`}
           aria-label={`Ouvrir l’image ${img.title} en plein écran`}
           className={`group/simg relative cursor-zoom-in overflow-hidden rounded-2xl border border-black/10 bg-black/5 text-left shadow-xs transition-transform duration-150 hover:scale-[1.015] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D0D0D]/40 dark:border-white/10 dark:bg-white/5 dark:focus-visible:ring-white/40 ${
-            visible.length === 1 ? 'aspect-[16/10]' : 'aspect-[4/3]'
+            visible.length === 1
+              ? 'aspect-[4/3] max-h-[210px]'
+              : visible.length === 2
+              ? 'aspect-[4/3] max-h-[168px]'
+              : 'aspect-[4/3] max-h-[146px]'
           }`}
         >
           <img

@@ -15,11 +15,11 @@ export interface LiveSearchResponse {
 }
 
 // Tuned for ultra-fast streaming: cache hits are <1ms, live lookups stay crisp and bounded.
-const SEARCH_TIMEOUT_MS = 750;
-const WIKI_EXTRACT_TIMEOUT_MS = 320;
-const IMAGE_SEARCH_TIMEOUT_MS = 2100;
-const SEARCH_CACHE_TTL_MS = 180_000;
-const IMAGE_CACHE_TTL_MS = 600_000;
+const SEARCH_TIMEOUT_MS = 600;
+const WIKI_EXTRACT_TIMEOUT_MS = 280;
+const IMAGE_SEARCH_TIMEOUT_MS = 1650;
+const SEARCH_CACHE_TTL_MS = 240_000;
+const IMAGE_CACHE_TTL_MS = 900_000;
 
 const searchCache = new Map<string, { expiresAt: number; value: LiveSearchResponse }>();
 const imageCache = new Map<string, { expiresAt: number; value: SupportingImage[] }>();
@@ -66,6 +66,9 @@ const NEGATIVE_IMAGE_PATTERNS = [
   'ambigramme', 'ambigram', 'densite', 'trafic', 'traffic', 'sicss', 'meeting',
   'reunion', 'commemoration', 'manifestation', 'protest', 'demonstration', 'symposium',
   'workshop', 'seminaire', 'webinar', 'panneau', 'badge', 'diplome', 'certificat',
+  'embassy', 'ambassade', 'jeep', 'marquage', 'fmac', 'buste', 'statue', 'chateau',
+  'cimetiere', 'funerailles', 'funeral', 'memorial', 'musée', 'musee',
+  'impasse', 'avenue', 'boulevard', 'cappuccino', 'cafe', 'lyre', 'amour',
 ];
 
 const FLAG_MAP_PATTERNS = [
@@ -327,10 +330,15 @@ function cleanImageTitle(rawTitle: string): string {
     .replace(/^File:/i, '')
     .replace(/^Fichier:/i, '')
     .replace(/\.[a-z0-9]{2,5}$/i, '')
-    .replace(/_/g, ' ')
+    .replace(/[_]+/g, ' ')
+    .replace(/\(\s*(?:cropped|edited|retouched|\d{5,}|[A-Z0-9-]{4,})\s*\)/gi, '')
+    .replace(/\b(?:IMG|DSC|DSCF|PXL|DSC_?N?)\s*\d+\b/gi, '')
+    .replace(/\bby\s+[A-Za-z0-9 ._-]{2,20}$/i, '')
+    .replace(/\s+\d{1,2}$/, '')
+    .replace(/\s*[-–]\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 82);
+    .slice(0, 56);
 }
 
 /**
@@ -550,6 +558,14 @@ async function fetchWikimediaCommonsImages(
     const cleaned = cleanImageTitle(rawTitle);
     if (!cleaned) continue;
     if (isBadImageText(rawTitle, userQueryNorm, allowFlagsAndMaps)) continue;
+    // Skip raw dated tourist snapshots / archive codes (e.g. "July 2004 Ouagadougou 6", "1963-001-IMG 7484")
+    if (
+      /\b(?:january|february|march|april|may|june|july|august|september|october|november|december|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre)\s+(?:19|20)\d{2}\b/i.test(rawTitle) ||
+      /\b(?:img|dsc|dscf|pxl|dscn)[_\s-]?\d{3,}\b/i.test(rawTitle) ||
+      /\(\d{6,}\)/.test(rawTitle)
+    ) {
+      continue;
+    }
 
     const score = scoreRelevance(subjectPhraseNorm, tokens, cleaned, false);
     if (score < 0) continue;
@@ -564,7 +580,7 @@ async function fetchWikimediaCommonsImages(
     if (w > 0 && h > 0 && (w < 240 || h < 160 || w / h > 3.0 || w / h < 0.35)) continue;
 
     out.push({
-      score: score + 5, // Slight preference for real exact-subject Commons photos!
+      score, // Authoritative Wikipedia photos always outrank raw Commons filenames
       img: {
         url: safeUrl,
         title: cleaned,
@@ -608,7 +624,7 @@ function dedupeAndRankImages(
 export async function fetchSupportingImages(
   rawQuery: string,
   lang = 'fr',
-  maxImages = 4,
+  maxImages = 3,
   resolvedEntities?: string[]
 ): Promise<SupportingImage[]> {
   const cleanEntities = (resolvedEntities || [])
@@ -631,11 +647,12 @@ export async function fetchSupportingImages(
 
   if (!searchQuery || effectiveTokens.length === 0) return [];
 
+  const cap = Math.max(1, Math.min(4, maxImages));
   const normalizedLang = lang.startsWith('en') ? 'en' : lang.startsWith('es') ? 'es' : 'fr';
-  const cacheKey = `${normalizedLang}:${cleanEntities.length ? cleanEntities.join('|').toLowerCase() : subjectPhraseNorm}`;
+  const cacheKey = `${normalizedLang}:${cap}:${cleanEntities.length ? cleanEntities.join('|').toLowerCase() : subjectPhraseNorm}`;
   const cached = imageCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.value.slice(0, maxImages);
+    return cached.value.slice(0, cap);
   }
 
   const userQueryNorm = stripAccentsLower(rawQuery);
@@ -648,28 +665,14 @@ export async function fetchSupportingImages(
       : 'fr.wikipedia.org';
 
   const exactTargets = cleanEntities.length > 0 ? cleanEntities : [phrase];
-  const tasks: Array<Promise<Array<{ img: SupportingImage; score: number }>>> = [];
 
-  // 1. Exact Wikipedia page portrait/photo (+ Wikidata description!) for each resolved entity
-  exactTargets.forEach((entity, idx) => {
-    tasks.push(
+  // Run exact Wikipedia page photo(s) + exact-subject Wikimedia Commons photos IN PARALLEL!
+  // Zero tangential sub-articles (no movies, dioceses, companies): only real photos of the exact subject!
+  const tasks: Array<Promise<Array<{ img: SupportingImage; score: number }>>> = exactTargets.map(
+    (entity, idx) =>
       fetchExactWikipediaPageImage(entity, primaryHost, userQueryNorm, allowFlagsAndMaps)
-        .then((img) => (img ? [{ img, score: 220 - idx * 20 }] : []))
+        .then((img) => (img ? [{ img, score: 260 - idx * 20 }] : []))
         .catch(() => [])
-    );
-  });
-
-  // 2. Strictly filtered Wikipedia search + exact Commons intitle photos for the primary entity
-  tasks.push(
-    fetchWikipediaImages(
-      subjectPhraseNorm,
-      effectiveTokens,
-      searchQuery,
-      primaryHost,
-      userQueryNorm,
-      allowFlagsAndMaps,
-      maxImages
-    ).catch(() => [])
   );
   tasks.push(
     fetchWikimediaCommonsImages(
@@ -678,30 +681,116 @@ export async function fetchSupportingImages(
       searchQuery,
       userQueryNorm,
       allowFlagsAndMaps,
-      maxImages
+      Math.max(4, cap + 1)
     ).catch(() => [])
   );
+  // If we have 2 distinct exact entities (e.g. auteur|œuvre), also fetch Commons photos for the 2nd entity
+  if (cleanEntities[1]) {
+    const secondNorm = stripAccentsLower(cleanEntities[1]).replace(/[_\-.,()/]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const secondTokens = secondNorm.split(/\s+/).filter((w) => w.length >= 2 && !FRENCH_STOPWORDS.has(w)).slice(0, 4);
+    if (secondTokens.length > 0) {
+      tasks.push(
+        fetchWikimediaCommonsImages(
+          secondNorm,
+          secondTokens,
+          cleanEntities[1],
+          userQueryNorm,
+          allowFlagsAndMaps,
+          2
+        ).catch(() => [])
+      );
+    }
+  }
 
   const settled = await Promise.all(tasks);
   const ranked: Array<{ img: SupportingImage; score: number }> = [];
   for (const batch of settled) ranked.push(...batch);
 
-  let collected = dedupeAndRankImages(ranked, maxImages);
+  let collected = dedupeAndRankImages(ranked, cap);
 
-  // If fewer than 2 strictly relevant photos on non-English wiki, check English wiki exact match
-  if (collected.length < 2 && primaryHost !== 'en.wikipedia.org') {
-    const enExact = await fetchExactWikipediaPageImage(
-      exactTargets[0],
-      'en.wikipedia.org',
-      userQueryNorm,
-      allowFlagsAndMaps
-    ).catch(() => null);
-    if (enExact) ranked.push({ img: enExact, score: 190 });
-    collected = dedupeAndRankImages(ranked, maxImages);
+  // If fewer than requested (e.g. < 3), quickly supplement with English Wikipedia exact match & broader Commons exact phrase
+  if (collected.length < cap) {
+    const extraTasks: Array<Promise<Array<{ img: SupportingImage; score: number }>>> = [];
+    if (primaryHost !== 'en.wikipedia.org') {
+      extraTasks.push(
+        fetchExactWikipediaPageImage(exactTargets[0], 'en.wikipedia.org', userQueryNorm, allowFlagsAndMaps)
+          .then((img) => (img ? [{ img, score: 230 }] : []))
+          .catch(() => [])
+      );
+    }
+    extraTasks.push(
+      fetchWithTimeout(
+        `https://commons.wikimedia.org/w/api.php?action=query&format=json&utf8=1&generator=search` +
+          `&gsrnamespace=6&gsrlimit=12&gsrsearch=${encodeURIComponent(`"${searchQuery}" filetype:bitmap`)}` +
+          `&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=720`,
+        IMAGE_SEARCH_TIMEOUT_MS
+      )
+        .then(async (resp) => {
+          if (!resp.ok) return [];
+          const data = (await resp.json()) as {
+            query?: {
+              pages?: Record<
+                string,
+                {
+                  index?: number;
+                  title?: string;
+                  imageinfo?: Array<{
+                    thumburl?: string;
+                    url?: string;
+                    thumbwidth?: number;
+                    thumbheight?: number;
+                    width?: number;
+                    height?: number;
+                    mime?: string;
+                    descriptionurl?: string;
+                  }>;
+                }
+              >;
+            };
+          };
+          const out: Array<{ img: SupportingImage; score: number }> = [];
+          for (const page of Object.values(data.query?.pages || {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99))) {
+            const info = page.imageinfo?.[0];
+            if (!info) continue;
+            const mime = (info.mime || '').toLowerCase();
+            if (!mime.startsWith('image/jpeg') && !mime.startsWith('image/png') && !mime.startsWith('image/webp')) continue;
+            const rawTitle = page.title || '';
+            const cleaned = cleanImageTitle(rawTitle);
+            if (!cleaned || isBadImageText(rawTitle, userQueryNorm, allowFlagsAndMaps)) continue;
+            if (/\b(?:img|dsc|dscf|pxl|dscn)[_\s-]?\d{3,}\b/i.test(rawTitle) || /\(\d{6,}\)/.test(rawTitle)) continue;
+            const rel = scoreRelevance(subjectPhraseNorm, effectiveTokens, cleaned, false);
+            if (rel < 0) continue;
+            const safeUrl = safeWikimediaImageUrl(info.thumburl || info.url || '');
+            if (!safeUrl) continue;
+            const w = info.thumbwidth || info.width || 0;
+            const h = info.thumbheight || info.height || 0;
+            if (w > 0 && h > 0 && (w < 240 || h < 160 || w / h > 3.0 || w / h < 0.35)) continue;
+            out.push({
+              score: rel - 10,
+              img: {
+                url: safeUrl,
+                title: cleaned,
+                sourceUrl:
+                  typeof info.descriptionurl === 'string' && /^https:\/\//i.test(info.descriptionurl)
+                    ? info.descriptionurl
+                    : undefined,
+                credit: 'Wikimedia Commons',
+              },
+            });
+            if (out.length >= 6) break;
+          }
+          return out;
+        })
+        .catch(() => [])
+    );
+
+    const extraSettled = await Promise.all(extraTasks);
+    for (const batch of extraSettled) ranked.push(...batch);
+    collected = dedupeAndRankImages(ranked, cap);
   }
 
   if (collected.length > 0) {
-    if (imageCache.size >= 80) {
+    if (imageCache.size >= 120) {
       const oldestKey = imageCache.keys().next().value;
       if (oldestKey) imageCache.delete(oldestKey);
     }

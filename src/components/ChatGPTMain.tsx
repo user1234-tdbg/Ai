@@ -961,7 +961,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       return;
     }
     const elapsed = now - lastFlushRef.current;
-    if (elapsed >= 18) {
+    if (elapsed >= 12) {
       commitFlush();
       return;
     }
@@ -969,7 +969,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       flushTimerRef.current = window.setTimeout(() => {
         flushTimerRef.current = null;
         commitFlush();
-      }, Math.max(8, 18 - elapsed));
+      }, Math.max(4, 12 - elapsed));
     }
   };
 
