@@ -1,8 +1,11 @@
-/* TDBG AI — Web Push handler imported by the PWA service worker.
- * Displays real OS notification-bar alerts even when the browser or app is closed.
+/* TDBG AI — Web Push & Background Update Sync handler imported by the PWA service worker.
+ * 1. Displays real OS notification-bar alerts even when the browser or app is closed.
+ * 2. Silently fetches and precaches new app updates in the background via Periodic Sync,
+ *    Background Sync, and Push wake-ups even before the user reopens the app.
  */
 
 const TDBG_PUSH_ICON = '/pwa-192x192.png';
+const BG_UPDATE_SYNC_TAG = 'tdbg-bg-update-sync';
 
 function sanitizeNotificationUrl(raw) {
   if (typeof raw !== 'string') return '/';
@@ -19,6 +22,47 @@ function sanitizeNotificationUrl(raw) {
   }
   return '/';
 }
+
+async function syncBackgroundUpdates() {
+  try {
+    if (self.registration && typeof self.registration.update === 'function') {
+      await self.registration.update();
+    }
+  } catch {
+    // Ignore transient SW update errors when offline
+  }
+
+  try {
+    const versionResp = await fetch('/version.json?bg=' + Date.now(), {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (versionResp && versionResp.ok) {
+      const pageResp = await fetch('/?bg=' + Date.now(), {
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      if (pageResp && pageResp.ok && typeof caches !== 'undefined') {
+        const cache = await caches.open('pages-cache');
+        await cache.put('/', pageResp.clone());
+      }
+    }
+  } catch {
+    // Offline or network unreachable — will retry on next background wake-up
+  }
+}
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === BG_UPDATE_SYNC_TAG) {
+    event.waitUntil(syncBackgroundUpdates());
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === BG_UPDATE_SYNC_TAG) {
+    event.waitUntil(syncBackgroundUpdates());
+  }
+});
 
 self.addEventListener('push', (event) => {
   let payload = {};
@@ -61,7 +105,12 @@ self.addEventListener('push', (event) => {
     data: { url },
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(title, options),
+      syncBackgroundUpdates(),
+    ])
+  );
 });
 
 self.addEventListener('notificationclick', (event) => {

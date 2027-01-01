@@ -81,6 +81,55 @@ async function clearHtmlCaches(): Promise<void> {
   }
 }
 
+const BG_UPDATE_SYNC_TAG = 'tdbg-bg-update-sync';
+const PERIODIC_SYNC_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+interface SyncCapableRegistration extends ServiceWorkerRegistration {
+  periodicSync?: {
+    register: (tag: string, options?: { minInterval: number }) => Promise<void>;
+  };
+  sync?: {
+    register: (tag: string) => Promise<void>;
+  };
+}
+
+async function registerBackgroundUpdateSync(registration: ServiceWorkerRegistration): Promise<void> {
+  const syncReg = registration as SyncCapableRegistration;
+
+  // 1. Periodic Background Sync (wakes SW silently in the background even when app is closed)
+  if (syncReg.periodicSync && typeof syncReg.periodicSync.register === 'function') {
+    try {
+      let allowed = true;
+      if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+        try {
+          const status = await navigator.permissions.query({
+            name: 'periodic-background-sync' as PermissionName,
+          });
+          allowed = status.state === 'granted';
+        } catch {
+          // Some Chromium versions allow direct register() without permissions.query support
+        }
+      }
+      if (allowed) {
+        await syncReg.periodicSync.register(BG_UPDATE_SYNC_TAG, {
+          minInterval: PERIODIC_SYNC_MIN_INTERVAL_MS,
+        });
+      }
+    } catch {
+      // Unsupported browser or not installed as PWA — silent fallback
+    }
+  }
+
+  // 2. One-off Background Sync (triggers SW update on next network availability even if app is closed)
+  if (syncReg.sync && typeof syncReg.sync.register === 'function') {
+    try {
+      await syncReg.sync.register(BG_UPDATE_SYNC_TAG);
+    } catch {
+      // Unsupported browser — silent fallback
+    }
+  }
+}
+
 /**
  * Guarantees users always open directly on the latest deployed version and
  * automatically refreshes an open session as soon as a new build is live.
@@ -164,6 +213,7 @@ export function initAutoUpdate(): void {
     if (isReloading || !navigator.onLine) return;
     if (swRegistration) {
       void swRegistration.update().catch(() => {});
+      void registerBackgroundUpdateSync(swRegistration);
     }
     void checkVersionFromServer();
   };
@@ -213,6 +263,18 @@ export function initAutoUpdate(): void {
       immediate: true,
       onRegisteredSW(_swUrl, registration) {
         swRegistration = registration;
+        if (registration) {
+          registration.addEventListener('updatefound', () => {
+            const installing = registration.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                void applyUpdateNow(`sw-installed-${Date.now()}`);
+              }
+            });
+          });
+          void registerBackgroundUpdateSync(registration);
+        }
         checkAll();
       },
     });
