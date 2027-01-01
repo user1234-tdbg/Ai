@@ -473,6 +473,7 @@
   44.5% { transform: scaleY(0.1); }
 }
 .companion-eye {
+  transform-box: fill-box;
   transform-origin: center;
   animation: companionBlink 4.1s ease-in-out infinite;
 }
@@ -553,7 +554,10 @@
   .tdbg-ambient-orb-alt,
   .voice-orb-swirl,
   .voice-orb-swirl-reverse,
-  .voice-orb-breathe {
+  .voice-orb-breathe,
+  .companion-eye,
+  .companion-float,
+  .companion-active {
     animation: none;
   }
 }

@@ -9,7 +9,7 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import { TdbgCompanion } from './TdbgCompanion.tsx';
+import { TdbgAlphaVoiceAvatar } from './TdbgAlphaVoiceAvatar.tsx';
 import {
   LiveVoiceController,
   type LiveSearchSource,
@@ -63,10 +63,7 @@ export function LiveVoiceModal({
   const [liveSources, setLiveSources] = useState<LiveSearchSource[]>([]);
 
   const controllerRef = useRef<LiveVoiceController | null>(null);
-  const orbRef = useRef<HTMLDivElement | null>(null);
-  const haloRef = useRef<HTMLDivElement | null>(null);
   const levelsRef = useRef({ input: 0, output: 0, smooth: 0 });
-  const rafRef = useRef<number | null>(null);
   const turnsRef = useRef<LiveTranscriptTurn[]>([]);
   const pendingUserRef = useRef('');
   const pendingAssistantRef = useRef('');
@@ -200,29 +197,10 @@ export function LiveVoiceModal({
       startSession(defaultVoice, prewarmedStream);
     }, 30);
 
-    const animate = () => {
-      const lv = levelsRef.current;
-      const target = Math.max(lv.output * 1.15, lv.input * 0.9);
-      lv.smooth += (target - lv.smooth) * 0.22;
-      const scale = 1 + lv.smooth * 0.28;
-      const haloScale = 1.06 + lv.smooth * 0.55;
-
-      if (orbRef.current) {
-        orbRef.current.style.transform = `scale(${scale.toFixed(3)})`;
-      }
-      if (haloRef.current) {
-        haloRef.current.style.transform = `scale(${haloScale.toFixed(3)})`;
-        haloRef.current.style.opacity = `${Math.min(0.85, 0.22 + lv.smooth * 0.65).toFixed(2)}`;
-      }
-      rafRef.current = requestAnimationFrame(animate);
-    };
-    rafRef.current = requestAnimationFrame(animate);
-
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('beforeunload', handlePageHide);
       window.clearTimeout(bootTimer);
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       if (!closedManuallyRef.current) {
         flushPending(undefined, true);
       }
@@ -260,7 +238,7 @@ export function LiveVoiceModal({
     status === 'connecting'
       ? 'Connexion en cours…'
       : status === 'speaking'
-      ? 'TDBG AI parle · interrompez à tout moment'
+      ? 'TDBG Alpha parle — interrompez à tout moment'
       : status === 'muted'
       ? 'Microphone coupé'
       : status === 'error'
@@ -269,18 +247,29 @@ export function LiveVoiceModal({
       ? 'Session terminée'
       : 'Je vous écoute…';
 
+  const isLiveConnection = status === 'speaking' || status === 'listening';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-white text-[#0D0D0D] dark:bg-[#212121] dark:text-[#ECECEC]"
+      className="fixed inset-0 z-50 flex flex-col bg-[#FAFAFA] text-[#0D0D0D] dark:bg-[#191A1C] dark:text-[#ECECEC]"
       role="dialog"
       aria-modal="true"
-      aria-label="Mode vocal en temps réel"
+      aria-label="Mode vocal en temps réel avec TDBG Alpha"
     >
-      {/* Minimal ChatGPT-style top bar */}
+      {/* Minimal top bar */}
       <div className="flex h-16 shrink-0 items-center justify-between px-5 md:px-7">
-        <div className="flex items-center gap-2">
-          <span className="h-2 w-2 rounded-full bg-[#8E8E8E] animate-pulse" />
-          <span className="text-[15px] font-semibold tracking-tight">TDBG AI Live</span>
+        <div className="flex items-center gap-2.5">
+          {isLiveConnection && (
+            <span
+              className={`h-2 w-2 rounded-full ${
+                status === 'speaking' ? 'bg-[#38BDF8]' : 'bg-[#10A37F]'
+              }`}
+              aria-hidden="true"
+            />
+          )}
+          <span className="whitespace-nowrap shrink-0 text-[15px] font-semibold tracking-tight">
+            TDBG Alpha
+          </span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -340,85 +329,14 @@ export function LiveVoiceModal({
         </div>
       </div>
 
-      {/* Centerpiece: Fluid ChatGPT-inspired Voice Sphere */}
+      {/* Centerpiece: Large real-time animated TDBG Alpha Avatar */}
       <div className="flex flex-1 flex-col items-center justify-center px-6">
-        <div className="relative flex h-64 w-64 items-center justify-center sm:h-72 sm:w-72">
-          {/* Reactive outer ambient halo */}
-          <div
-            ref={haloRef}
-            className="pointer-events-none absolute inset-0 rounded-full blur-3xl transition-colors duration-500"
-            style={{
-              background:
-                status === 'error'
-                  ? 'radial-gradient(circle, rgba(239,68,68,0.45) 0%, transparent 70%)'
-                  : status === 'muted'
-                  ? 'radial-gradient(circle, rgba(142,142,142,0.3) 0%, transparent 70%)'
-                  : status === 'speaking'
-                  ? 'radial-gradient(circle, rgba(56,189,248,0.55) 0%, rgba(14,165,233,0.22) 48%, transparent 72%)'
-                  : 'radial-gradient(circle, rgba(16,163,127,0.4) 0%, rgba(56,189,248,0.22) 48%, transparent 72%)',
-              opacity: 0.35,
-            }}
-          />
+        <TdbgAlphaVoiceAvatar status={status} levelsRef={levelsRef} />
 
-          {/* Main voice sphere */}
-          <div
-            ref={orbRef}
-            className="relative h-48 w-48 overflow-hidden rounded-full shadow-[0_20px_70px_rgba(14,165,233,0.28)] sm:h-56 sm:w-56"
-            style={{
-              willChange: 'transform',
-              background:
-                status === 'error'
-                  ? 'radial-gradient(circle at 32% 28%, #FCA5A5 0%, #EF4444 48%, #7F1D1D 100%)'
-                  : status === 'muted'
-                  ? 'radial-gradient(circle at 32% 28%, #E5E7EB 0%, #9CA3AF 45%, #374151 100%)'
-                  : 'radial-gradient(circle at 30% 26%, #FFFFFF 0%, #BAE6FD 24%, #38BDF8 54%, #0284C7 82%, #0C4A6E 100%)',
-            }}
-          >
-            {/* Swirling translucent clouds inside the sphere (ChatGPT aesthetic) */}
-            <div
-              className="voice-orb-swirl absolute -inset-6 opacity-80 mix-blend-screen"
-              style={{
-                background:
-                  'conic-gradient(from 0deg, transparent 0%, rgba(255,255,255,0.68) 22%, transparent 45%, rgba(125,211,252,0.75) 68%, transparent 100%)',
-              }}
-            />
-            <div
-              className="voice-orb-swirl-reverse absolute -inset-4 opacity-55 mix-blend-overlay"
-              style={{
-                background:
-                  'radial-gradient(ellipse at 65% 35%, rgba(255,255,255,0.92) 0%, transparent 55%), radial-gradient(ellipse at 30% 72%, rgba(16,163,127,0.7) 0%, transparent 58%)',
-              }}
-            />
-            <div
-              className="voice-orb-breathe absolute inset-4 rounded-full"
-              style={{
-                background:
-                  'radial-gradient(circle at 38% 30%, rgba(255,255,255,0.65) 0%, transparent 62%)',
-              }}
-            />
-          </div>
-        </div>
-
-        {/* Animated TDBG alpha mascot reacting to voice */}
-        <div className="mt-4">
-          <TdbgCompanion
-            size="sm"
-            active={status === 'speaking'}
-            listening={status === 'listening'}
-            labelText={
-              status === 'speaking'
-                ? 'TDBG alpha parle…'
-                : status === 'listening'
-                ? 'TDBG alpha vous écoute'
-                : 'TDBG alpha'
-            }
-          />
-        </div>
-
-        {/* Status label */}
+        {/* Clean unboxed status typography */}
         <p
-          className={`mt-3 text-center text-[15px] font-medium ${
-            status === 'error' ? 'max-w-md text-red-500' : 'text-[#5D5D5D] dark:text-[#B4B4B4]'
+          className={`mt-6 text-center text-[15px] font-medium tracking-[-0.01em] ${
+            status === 'error' ? 'max-w-md text-red-500' : 'text-[#4B5563] dark:text-[#C4C7CC]'
           }`}
         >
           {statusText}
@@ -426,7 +344,7 @@ export function LiveVoiceModal({
 
         {/* Live web search indicator */}
         {searchingQuery && status !== 'error' && (
-          <div className="mt-3 inline-flex items-center gap-2 rounded-full border border-[#10A37F]/30 bg-[#10A37F]/10 px-3.5 py-1.5 text-xs font-medium text-[#10A37F]">
+          <div className="mt-3 inline-flex items-center gap-2 text-xs font-medium text-[#10A37F]">
             <Globe className="h-3.5 w-3.5 animate-spin" />
             <span className="max-w-[260px] truncate">Recherche en direct : {searchingQuery}</span>
           </div>
@@ -434,9 +352,9 @@ export function LiveVoiceModal({
 
         {/* Live captions */}
         {showCaptions && captionText && status !== 'error' && (
-          <div className="mt-4 max-w-xl rounded-2xl bg-black/4 px-5 py-3 text-center text-[15px] leading-relaxed text-[#0D0D0D] dark:bg-white/6 dark:text-[#ECECEC]">
-            <span className="mr-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#8E8E8E]">
-              {captionRole === 'user' ? 'Vous' : 'TDBG AI'}
+          <div className="mt-4 max-w-xl rounded-2xl border border-black/8 bg-white/80 px-5 py-3 text-center text-[15px] leading-relaxed text-[#0D0D0D] backdrop-blur-sm dark:border-white/10 dark:bg-white/6 dark:text-[#ECECEC]">
+            <span className="mr-2 text-[12px] font-semibold text-[#6B7280] dark:text-[#9CA3AF]">
+              {captionRole === 'user' ? 'Vous' : 'TDBG Alpha'}
             </span>
             {captionText}
           </div>
@@ -480,10 +398,10 @@ export function LiveVoiceModal({
             onClick={handleToggleMute}
             aria-label={muted ? 'Réactiver le micro' : 'Couper le micro'}
             title={muted ? 'Réactiver le micro' : 'Couper le micro'}
-            className={`flex h-16 w-16 items-center justify-center rounded-full transition-all active:scale-95 ${
+            className={`flex h-16 w-16 touch-manipulation items-center justify-center rounded-full transition-all active:scale-95 ${
               muted
                 ? 'bg-[#EF4444]/15 text-[#EF4444] hover:bg-[#EF4444]/25'
-                : 'bg-[#F4F4F4] text-[#0D0D0D] hover:bg-black/10 dark:bg-[#303030] dark:text-white dark:hover:bg-[#3F3F3F]'
+                : 'bg-black/6 text-[#0D0D0D] hover:bg-black/10 dark:bg-[#2C2D30] dark:text-white dark:hover:bg-[#3A3B3F]'
             }`}
           >
             {muted ? <MicOff className="h-6 w-6" /> : <Mic className="h-6 w-6" />}
@@ -494,7 +412,7 @@ export function LiveVoiceModal({
             onClick={handleClose}
             aria-label="Terminer la conversation vocale"
             title="Terminer"
-            className="flex h-16 w-16 items-center justify-center rounded-full bg-[#EF4444] text-white shadow-lg transition-all hover:bg-[#DC2626] active:scale-95"
+            className="flex h-16 w-16 touch-manipulation items-center justify-center rounded-full bg-[#EF4444] text-white shadow-lg transition-all hover:bg-[#DC2626] active:scale-95"
           >
             <X className="h-7 w-7" />
           </button>
