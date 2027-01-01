@@ -220,3 +220,17 @@ export interface BroadcastNotification {
   createdAt: number;
   updatedAt: number;
 }
+
+export interface SubscriptionRecord {
+  id: string;
+  email: string;
+  plan: SubscriptionPlanId;
+  active: boolean;
+  paymentMethod?: string;
+  note?: string;
+  expiresAtMs?: number;
+  grantedBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+

@@ -26,6 +26,7 @@ import {
   deleteConversationFromCloud,
   deleteStoredFileFromCloud,
   ensureUserProfile,
+  isSubscriptionCurrentlyActive,
   loadConversationMessages,
   loadSharedChat,
   loadStoredFilesFromCloud,
@@ -39,6 +40,7 @@ import {
   saveStoredFileToCloud,
   subscribeBroadcastNotifications,
   subscribeUserConversations,
+  subscribeUserSubscription,
   syncUserPreferencesToCloud,
   togglePinConversationInCloud,
 } from './lib/firestore.ts';
@@ -83,6 +85,7 @@ import type {
   ProjectFolder,
   StoredFileRecord,
   SubscriptionPlanId,
+  SubscriptionRecord,
   UserProfile,
 } from './types/tdbg.ts';
 
@@ -127,6 +130,8 @@ export default function App() {
   const [broadcastNotifs, setBroadcastNotifs] = useState<BroadcastNotification[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => loadReadNotificationIds());
   const [toastNotif, setToastNotif] = useState<BroadcastNotification | null>(null);
+  const [cloudSubscription, setCloudSubscription] = useState<SubscriptionRecord | null>(null);
+  const [adminPlanChoice, setAdminPlanChoice] = useState<SubscriptionPlanId>('ultimate');
 
   // Track cloud-synced conversation IDs, loaded messages, known cloud message IDs, and write queues
   const cloudConvIdsRef = useRef<Set<string>>(new Set());
@@ -157,7 +162,35 @@ export default function App() {
 
   const uid = googleUser?.uid ?? null;
   const isAnon = Boolean(googleUser?.isAnonymous);
+  const isEmailVerified = Boolean(googleUser?.emailVerified);
+  const userEmailLower = (googleUser?.email || '').trim().toLowerCase();
   const isAdmin = useMemo(() => isAdminAccount(googleUser), [googleUser?.email, googleUser?.emailVerified, googleUser?.isAnonymous]);
+
+  // Listen to the verified user's real-time paid plan entitlement in Firestore
+  useEffect(() => {
+    const account = googleUserRef.current;
+    if (!authReady || !uid || isAnon || !isEmailVerified || !userEmailLower || !account) {
+      setCloudSubscription(null);
+      return;
+    }
+    return subscribeUserSubscription(account, (sub) => {
+      setCloudSubscription(sub);
+    });
+  }, [authReady, uid, isAnon, isEmailVerified, userEmailLower]);
+
+  // Strict plan resolution: admin gets all tiers; others strictly require an active Firestore entitlement
+  const effectivePlan: SubscriptionPlanId = useMemo(() => {
+    if (isAdmin) return adminPlanChoice;
+    if (isSubscriptionCurrentlyActive(cloudSubscription)) {
+      return cloudSubscription!.plan;
+    }
+    return 'free';
+  }, [isAdmin, adminPlanChoice, cloudSubscription]);
+
+  const effectiveProfile = useMemo(
+    () => (profile.plan === effectivePlan ? profile : { ...profile, plan: effectivePlan }),
+    [profile, effectivePlan]
+  );
 
   // Listen to Firebase Google Auth state and finish any pending redirect login
   useEffect(() => {
@@ -1123,7 +1156,7 @@ export default function App() {
         onOpenAuth={handleOpenAuth}
         onSignOut={handleSignOut}
         googleUser={googleUser}
-        profile={profile}
+        profile={effectiveProfile}
         onToggleTheme={handleToggleTheme}
         onSetThemeMode={handleSetThemeMode}
         projects={projects}
@@ -1148,7 +1181,7 @@ export default function App() {
         onRecordFile={handleRecordFile}
         googleUser={googleUser}
         onOpenAuth={handleOpenAuth}
-        profile={profile}
+        profile={effectiveProfile}
         activeProject={activeProject}
         onEditProject={handleEditProject}
         unreadNotifCount={unreadNotifCount}
@@ -1220,7 +1253,7 @@ export default function App() {
 
       {modal === 'settings' && (
         <SettingsModal
-          profile={profile}
+          profile={effectiveProfile}
           conversations={conversations}
           storedFiles={storedFiles}
           googleUser={googleUser}
@@ -1234,9 +1267,15 @@ export default function App() {
 
       {modal === 'pricing' && (
         <PricingModal
-          currentPlan={profile.plan}
+          currentPlan={effectivePlan}
           userEmail={googleUser?.email || profile.email}
+          isAdmin={isAdmin}
+          adminUid={googleUser?.uid}
           onSelectPlan={(plan: SubscriptionPlanId) => {
+            if (isAdmin) {
+              setAdminPlanChoice(plan);
+              return;
+            }
             if (plan === 'free') handleUpdateProfile({ plan: 'free' });
           }}
           onClose={() => setModal('none')}

@@ -1332,10 +1332,15 @@ function extractValidSvg(rawText: string, w: number, h: number): string | null {
   return repaired;
 }
 
-// Set to false to re-enable Hyper réaliste mode once the plan/billing is active
-const HYPER_REALISTIC_LOCKED = true;
+// Plan-based access is enforced in the app (free locked; paid plans & admin unlocked).
+const HYPER_REALISTIC_LOCKED = false;
 const HYPER_REALISTIC_LOCKED_MESSAGE =
   'Cette fonctionnalité n’est pas prise en charge dans votre forfait.';
+
+function isVideoGenerationConfigured(): boolean {
+  const key = process.env.GEMINI_VIDEO_API_KEY?.trim();
+  return Boolean(key && key.length >= 16);
+}
 
 // TDBG OMNI: Honest capability check (zero vendor names leaked)
 app.get('/api/omni/status', (_req, res) => {
@@ -1343,6 +1348,7 @@ app.get('/api/omni/status', (_req, res) => {
     normalAvailable: isGeminiConfigured(),
     hyperRealisticAvailable: !HYPER_REALISTIC_LOCKED && isOpenAIConfigured(),
     hyperRealisticLocked: HYPER_REALISTIC_LOCKED,
+    videoAvailable: isVideoGenerationConfigured(),
   });
 });
 
@@ -1748,6 +1754,34 @@ Rules:
       error: `${formatUpstreamError(err)} Si la demande dépasse la portée de TDBG AI, essayez directement **TDBG OMNI**.`,
     });
   }
+});
+
+// TDBG OMNI: Video generation endpoint (unlocked for paid plans & admin; requires GEMINI_VIDEO_API_KEY)
+app.post('/api/omni/video', (req, res) => {
+  const { prompt } = (req.body || {}) as {
+    prompt?: unknown;
+    aspectRatio?: unknown;
+  };
+  const cleanPrompt = typeof prompt === 'string' ? prompt.trim().slice(0, 1200) : '';
+  if (!cleanPrompt) {
+    return res.status(400).json({
+      error: 'Veuillez décrire la vidéo que vous souhaitez créer.',
+    });
+  }
+
+  if (!isVideoGenerationConfigured()) {
+    return res.status(503).json({
+      error:
+        'La génération de vidéos est déverrouillée sur votre forfait, mais le moteur vidéo n’est pas encore activé sur le serveur. Ajoutez la variable d’environnement GEMINI_VIDEO_API_KEY (clé avec facturation activée) sur Vercel puis redéployez.',
+      code: 'VIDEO_ENGINE_NOT_CONFIGURED',
+    });
+  }
+
+  return res.status(503).json({
+    error:
+      'Le moteur vidéo n’est pas encore raccordé sur ce serveur. Aucun débit n’a été effectué.',
+    code: 'VIDEO_ENGINE_UNAVAILABLE',
+  });
 });
 
 // Web Push (VAPID) routes for real OS notification-bar alerts

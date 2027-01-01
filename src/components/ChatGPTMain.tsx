@@ -32,6 +32,7 @@ import {
   TextSelect,
   ThumbsDown,
   ThumbsUp,
+  Video,
   Volume2,
   VolumeX,
   X,
@@ -758,8 +759,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   const [deepAnalysis, setDeepAnalysis] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<'1:1' | '16:9' | '9:16' | '4:3'>('1:1');
   const [imageQuality, setImageQuality] = useState<'normal' | 'hyper_realistic'>('normal');
-  const [hyperRealisticLocked, setHyperRealisticLocked] = useState(true);
+  const [videoMode, setVideoMode] = useState(false);
   const [hyperRealisticAvailable, setHyperRealisticAvailable] = useState<boolean | null>(null);
+  const [videoAvailable, setVideoAvailable] = useState<boolean | null>(null);
+  const hasPaidPlan = profile.plan !== 'free';
+  const hyperRealisticLocked = !hasPaidPlan;
+  const videoLocked = !hasPaidPlan;
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -888,17 +893,23 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!active || !d) return;
-        const locked = d.hyperRealisticLocked !== false;
-        setHyperRealisticLocked(locked);
-        setHyperRealisticAvailable(Boolean(d.hyperRealisticAvailable && !locked));
+        setHyperRealisticAvailable(Boolean(d.hyperRealisticAvailable));
+        setVideoAvailable(Boolean(d.videoAvailable));
       })
       .catch(() => {
-        // Silent fail — button remains clickable with neutral fallback error if unavailable
+        // Silent fail — buttons remain clickable with honest fallback error if unavailable
       });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!hasPaidPlan) {
+      setImageQuality('normal');
+      setVideoMode(false);
+    }
+  }, [hasPaidPlan]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1113,7 +1124,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     referenceImageOverride?: { dataBase64: string; mimeType: string },
     forceImageGen = false,
     queuedResume?: OfflineQueuedMessage,
-    qualityOverride?: 'normal' | 'hyper_realistic'
+    qualityOverride?: 'normal' | 'hyper_realistic',
+    videoOverride?: boolean
   ) => {
     const promptText = (queuedResume?.promptText ?? textOverride ?? input).trim();
     const filesToSend: Attachment[] = queuedResume
@@ -1128,26 +1140,40 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     const effectiveDeepAnalysis = queuedResume?.deepAnalysis ?? deepAnalysis;
     const effectiveImageMode = queuedResume?.imageMode ?? imageMode;
     const effectiveAspectRatio = queuedResume?.aspectRatio ?? aspectRatio;
-    const effectiveImageQuality: 'normal' | 'hyper_realistic' =
+    const requestedImageQuality: 'normal' | 'hyper_realistic' =
       qualityOverride ?? queuedResume?.imageQuality ?? imageQuality;
+    const effectiveImageQuality: 'normal' | 'hyper_realistic' =
+      !hasPaidPlan && requestedImageQuality === 'hyper_realistic'
+        ? 'normal'
+        : requestedImageQuality;
+    const effectiveVideoMode = Boolean(
+      videoOverride ?? (effectiveMode === 'gauth' || effectiveImageMode ? videoMode : false)
+    );
+    if (effectiveVideoMode && !hasPaidPlan) {
+      setVideoMode(false);
+      setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
+      return;
+    }
     const effectiveForceImage = queuedResume?.forceImageGen ?? forceImageGen;
     const effectiveModeObj =
       MODE_OPTIONS.find((m) => m.id === effectiveMode) || currentModeObj;
 
     const wantsIllustratedExplanation =
+      !effectiveVideoMode &&
       effectiveMode !== 'gauth' &&
       effectiveMode !== 'fusion' &&
       !effectiveForceImage &&
       !effectiveImageMode &&
       isIllustratedExplanationPrompt(promptText);
     const wantsPureImage =
-      effectiveMode === 'gauth' ||
-      effectiveForceImage ||
-      effectiveImageMode ||
-      (effectiveMode !== 'fusion' &&
-        filesToSend.length === 0 &&
-        !wantsIllustratedExplanation &&
-        isImageGenerationPrompt(promptText));
+      !effectiveVideoMode &&
+      (effectiveMode === 'gauth' ||
+        effectiveForceImage ||
+        effectiveImageMode ||
+        (effectiveMode !== 'fusion' &&
+          filesToSend.length === 0 &&
+          !wantsIllustratedExplanation &&
+          isImageGenerationPrompt(promptText)));
 
     let historyBase = historyOverride ?? localMessagesRef.current;
     let rolledOverToNew = false;
@@ -1271,10 +1297,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
       content: '',
       sources: [],
       images: [],
-      isCreatingImage: wantsPureImage || wantsIllustratedExplanation,
+      isCreatingImage: effectiveVideoMode || wantsPureImage || wantsIllustratedExplanation,
       imageAspectRatio: effectiveAspectRatio,
       statusLabel:
-        wantsPureImage
+        effectiveVideoMode
+          ? 'TDBG OMNI prépare votre vidéo…'
+          : wantsPureImage
           ? 'TDBG alpha crée votre image…'
           : wantsIllustratedExplanation
           ? 'Explication et illustration en cours…'
@@ -1294,7 +1322,27 @@ export const ChatGPTMain = memo(function ChatGPTMain({
     let queuedForRetry = false;
 
     try {
-      if (wantsPureImage) {
+      if (effectiveVideoMode) {
+        const resp = await fetch('/api/omni/video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            prompt: cleanImagePrompt(promptText),
+            aspectRatio: effectiveAspectRatio,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(
+            data.error ||
+              'La génération de vidéos n’est pas encore activée sur ce serveur.'
+          );
+        }
+        throw new Error(
+          'La génération de vidéos n’est pas encore disponible sur ce serveur.'
+        );
+      } else if (wantsPureImage) {
         const refImg =
           referenceImageOverride ||
           filesToSend.find((f) => f.mimeType.startsWith('image/') && f.dataBase64);
@@ -2488,12 +2536,16 @@ export const ChatGPTMain = memo(function ChatGPTMain({
 
             {activeMode === 'gauth' || imageMode ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <div className="flex items-center gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
+                <div className="flex flex-wrap items-center gap-0.5 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
                   <button
                     type="button"
-                    onClick={() => setImageQuality('normal')}
+                    onClick={() => {
+                      setVideoMode(false);
+                      setErrorMsg(null);
+                      setImageQuality('normal');
+                    }}
                     className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
-                      imageQuality === 'normal'
+                      !videoMode && imageQuality === 'normal'
                         ? 'bg-[var(--tdbg-accent)] text-[var(--tdbg-accent-fg)]'
                         : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                     }`}
@@ -2505,10 +2557,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                     onClick={() => {
                       if (hyperRealisticLocked) {
                         setImageQuality('normal');
+                        setVideoMode(false);
                         setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
                         return;
                       }
                       setErrorMsg(null);
+                      setVideoMode(false);
                       setImageQuality('hyper_realistic');
                     }}
                     title={
@@ -2521,7 +2575,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
                       hyperRealisticLocked
                         ? 'cursor-not-allowed text-[#8E8E8E] opacity-75 hover:opacity-100'
-                        : imageQuality === 'hyper_realistic'
+                        : !videoMode && imageQuality === 'hyper_realistic'
                         ? 'bg-[#10A37F] text-white'
                         : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
                     }`}
@@ -2532,13 +2586,52 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                       <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (videoLocked) {
+                        setVideoMode(false);
+                        setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
+                        return;
+                      }
+                      setErrorMsg(null);
+                      setVideoMode((v) => !v);
+                    }}
+                    title={
+                      videoLocked
+                        ? 'Cette fonctionnalité n’est pas prise en charge dans votre forfait.'
+                        : videoAvailable === false
+                        ? 'Déverrouillé sur votre forfait (clé vidéo à configurer sur le serveur)'
+                        : 'Générer une vidéo avec TDBG OMNI'
+                    }
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors whitespace-nowrap ${
+                      videoLocked
+                        ? 'cursor-not-allowed text-[#8E8E8E] opacity-75 hover:opacity-100'
+                        : videoMode
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-[#5D5D5D] hover:text-[#0D0D0D] dark:text-[#B4B4B4] dark:hover:text-white'
+                    }`}
+                  >
+                    {videoLocked ? (
+                      <Lock className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Video className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>Générer des vidéos</span>
+                    {!videoLocked && videoAvailable === false && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    )}
+                  </button>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1 rounded-full bg-black/5 p-0.5 dark:bg-white/8">
                   {imageMode && activeMode !== 'gauth' && (
                     <button
                       type="button"
-                      onClick={() => setImageMode(false)}
+                      onClick={() => {
+                        setImageMode(false);
+                        setVideoMode(false);
+                      }}
                       className="inline-flex h-7 items-center gap-1 rounded-full bg-black/8 px-2.5 text-[12px] font-medium text-[#0D0D0D] dark:bg-white/12 dark:text-[#ECECEC]"
                       title="Désactiver le mode image"
                     >
@@ -2567,7 +2660,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void sendMessage(undefined, undefined, undefined, true, undefined, 'normal')}
+                  onClick={() => void sendMessage(undefined, undefined, undefined, true, undefined, 'normal', false)}
                   className="inline-flex h-8 items-center gap-1.5 rounded-full border border-black/15 bg-black/5 px-3 text-[12px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/10 dark:border-white/15 dark:bg-white/10 dark:text-white dark:hover:bg-white/16 whitespace-nowrap"
                 >
                   <ImagePlus className="h-3.5 w-3.5" />
@@ -2581,7 +2674,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                       return;
                     }
                     setErrorMsg(null);
-                    void sendMessage(undefined, undefined, undefined, true, undefined, 'hyper_realistic');
+                    void sendMessage(undefined, undefined, undefined, true, undefined, 'hyper_realistic', false);
                   }}
                   title={
                     hyperRealisticLocked
@@ -2600,6 +2693,39 @@ export const ChatGPTMain = memo(function ChatGPTMain({
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
                   <span>Générer · Hyper réaliste</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (videoLocked) {
+                      setErrorMsg('Cette fonctionnalité n’est pas prise en charge dans votre forfait.');
+                      return;
+                    }
+                    setErrorMsg(null);
+                    void sendMessage(undefined, undefined, undefined, true, undefined, undefined, true);
+                  }}
+                  title={
+                    videoLocked
+                      ? 'Cette fonctionnalité n’est pas prise en charge dans votre forfait.'
+                      : videoAvailable === false
+                      ? 'Déverrouillé sur votre forfait (clé vidéo à configurer sur le serveur)'
+                      : 'Générer une vidéo avec TDBG OMNI'
+                  }
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-opacity whitespace-nowrap ${
+                    videoLocked
+                      ? 'cursor-not-allowed border border-black/15 bg-black/5 text-[#7A7A7A] dark:border-white/15 dark:bg-white/8 dark:text-[#9A9A9A]'
+                      : 'bg-[#2563EB] text-white hover:opacity-90'
+                  }`}
+                >
+                  {videoLocked ? (
+                    <Lock className="h-3.5 w-3.5" />
+                  ) : (
+                    <Video className="h-3.5 w-3.5" />
+                  )}
+                  <span>Générer des vidéos</span>
+                  {!videoLocked && videoAvailable === false && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-300" />
+                  )}
                 </button>
               </div>
             ) : (

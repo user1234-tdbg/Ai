@@ -34,6 +34,13 @@ import {
   sendAppNotification,
   setNotificationsEnabled,
 } from '../lib/notifications.ts';
+import {
+  deleteSubscription,
+  grantSubscription,
+  isSubscriptionCurrentlyActive,
+  setSubscriptionActive,
+  subscribeAdminSubscriptions,
+} from '../lib/firestore.ts';
 import type {
   AccentColorId,
   Conversation,
@@ -41,6 +48,7 @@ import type {
   ResponseStyle,
   StoredFileRecord,
   SubscriptionPlanId,
+  SubscriptionRecord,
   ThinkingLevel,
   UserProfile,
   VoiceId,
@@ -1277,24 +1285,112 @@ const PAYMENT_METHODS = [
 export function PricingModal({
   currentPlan,
   userEmail,
+  isAdmin = false,
+  adminUid,
   onSelectPlan,
   onClose,
 }: {
   currentPlan: SubscriptionPlanId;
   userEmail?: string;
+  isAdmin?: boolean;
+  adminUid?: string;
   onSelectPlan: (plan: SubscriptionPlanId) => void;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<'plans' | 'clients'>('plans');
   const [selectedPaidPlan, setSelectedPaidPlan] = useState<PlanDefinition | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<string>('Orange Money');
 
+  // Admin customer subscription management state
+  const [subs, setSubs] = useState<SubscriptionRecord[]>([]);
+  const [clientEmail, setClientEmail] = useState('');
+  const [clientPlan, setClientPlan] = useState<SubscriptionPlanId>('standard');
+  const [clientMethod, setClientMethod] = useState('Orange Money');
+  const [clientDuration, setClientDuration] = useState<number>(30);
+  const [clientNote, setClientNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [busySubId, setBusySubId] = useState<string | null>(null);
+  const [confirmDeleteSubId, setConfirmDeleteSubId] = useState<string | null>(null);
+  const [adminFeedback, setAdminFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    return subscribeAdminSubscriptions(
+      (items) => setSubs(items),
+      () => {
+        setAdminFeedback({
+          type: 'err',
+          text: 'Impossible de charger les abonnements clients. Vérifiez votre session administrateur.',
+        });
+      }
+    );
+  }, [isAdmin]);
+
   const handlePlanClick = (plan: PlanDefinition) => {
     if (plan.id === currentPlan) return;
-    if (plan.amountFcfa === 0) {
-      onSelectPlan('free');
+    if (plan.amountFcfa === 0 || isAdmin) {
+      onSelectPlan(plan.id);
       return;
     }
     setSelectedPaidPlan(plan);
+  };
+
+  const handleGrantClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !adminUid) return;
+    setAdminFeedback(null);
+    setSubmitting(true);
+    try {
+      await grantSubscription(adminUid, {
+        email: clientEmail,
+        plan: clientPlan,
+        paymentMethod: clientMethod,
+        note: clientNote,
+        durationDays: clientDuration,
+      });
+      setClientEmail('');
+      setClientNote('');
+      setAdminFeedback({
+        type: 'ok',
+        text: `Forfait ${clientPlan.charAt(0).toUpperCase() + clientPlan.slice(1)} activé en direct sur le cloud.`,
+      });
+    } catch (err: any) {
+      setAdminFeedback({
+        type: 'err',
+        text: err?.message?.includes('permission')
+          ? 'Autorisation refusée. Connectez-vous avec votre compte administrateur vérifié.'
+          : err?.message || "Impossible d'activer ce forfait.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleSub = async (sub: SubscriptionRecord) => {
+    if (!isAdmin || !adminUid) return;
+    setBusySubId(sub.id);
+    setAdminFeedback(null);
+    try {
+      await setSubscriptionActive(sub.id, adminUid, !sub.active);
+    } catch {
+      setAdminFeedback({ type: 'err', text: 'Impossible de modifier cet abonnement.' });
+    } finally {
+      setBusySubId(null);
+    }
+  };
+
+  const handleDeleteSub = async (subId: string) => {
+    if (!isAdmin) return;
+    setBusySubId(subId);
+    setAdminFeedback(null);
+    try {
+      await deleteSubscription(subId);
+      setConfirmDeleteSubId(null);
+    } catch {
+      setAdminFeedback({ type: 'err', text: 'Impossible de supprimer cet abonnement.' });
+    } finally {
+      setBusySubId(null);
+    }
   };
 
   const buildOrderWhatsAppUrl = (plan: PlanDefinition) => {
@@ -1308,12 +1404,18 @@ export function PricingModal({
       <div className="flex items-center justify-between border-b border-black/8 px-6 py-4 dark:border-white/10">
         <div>
           <h2 className="text-lg font-semibold">
-            {selectedPaidPlan
+            {tab === 'clients' && isAdmin
+              ? 'Gestion des accès clients'
+              : selectedPaidPlan
               ? `Finaliser l’offre ${selectedPaidPlan.name}`
               : 'Mettre à niveau votre offre TDBG AI'}
           </h2>
           <p className="text-xs text-[#8E8E8E]">
-            Tarifs officiels en Franc CFA (FCFA) et en Euro (€)
+            {tab === 'clients' && isAdmin
+              ? 'Activez ou suspendez un forfait payant par e-mail Google (synchronisé sur Vercel)'
+              : isAdmin
+              ? 'Accès administrateur : tous les forfaits sont débloqués pour votre compte'
+              : 'Tarifs officiels en Franc CFA (FCFA) et en Euro (€)'}
           </p>
         </div>
         <button
@@ -1325,8 +1427,217 @@ export function PricingModal({
         </button>
       </div>
 
+      {isAdmin && (
+        <div className="flex gap-1.5 border-b border-black/8 px-6 py-2.5 dark:border-white/10">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('plans');
+              setSelectedPaidPlan(null);
+            }}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              tab === 'plans'
+                ? 'bg-[#0D0D0D] text-white dark:bg-[#ECECEC] dark:text-[#212121]'
+                : 'text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10'
+            }`}
+          >
+            Offres (Admin)
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('clients')}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              tab === 'clients'
+                ? 'bg-[#0D0D0D] text-white dark:bg-[#ECECEC] dark:text-[#212121]'
+                : 'text-[#5D5D5D] hover:bg-black/5 dark:text-[#B4B4B4] dark:hover:bg-white/10'
+            }`}
+          >
+            Clients payants ({subs.filter((s) => isSubscriptionCurrentlyActive(s)).length})
+          </button>
+        </div>
+      )}
+
       <div className="max-h-[75vh] overflow-y-auto p-6">
-        {selectedPaidPlan ? (
+        {tab === 'clients' && isAdmin ? (
+          <div className="space-y-6">
+            <form
+              onSubmit={(e) => void handleGrantClient(e)}
+              className="space-y-3.5 rounded-2xl border border-black/10 bg-black/[0.025] p-4 dark:border-white/12 dark:bg-white/[0.04]"
+            >
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">E-mail Google du client</label>
+                  <input
+                    type="email"
+                    required
+                    value={clientEmail}
+                    onChange={(e) => setClientEmail(e.target.value)}
+                    placeholder="client@gmail.com"
+                    className="w-full rounded-xl border border-black/12 bg-white px-3 py-2 text-xs outline-none focus:border-black/35 dark:border-white/15 dark:bg-[#212121] dark:focus:border-white/40"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Forfait à activer</label>
+                  <select
+                    value={clientPlan}
+                    onChange={(e) => setClientPlan(e.target.value as SubscriptionPlanId)}
+                    className="w-full rounded-xl border border-black/12 bg-white px-3 py-2 text-xs outline-none dark:border-white/15 dark:bg-[#212121]"
+                  >
+                    <option value="standard">Standard (10 000 FCFA / mois)</option>
+                    <option value="premium">Premium (30 000 FCFA / mois)</option>
+                    <option value="ultimate">Ultimate (90 000 FCFA / mois)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Paiement</label>
+                  <select
+                    value={clientMethod}
+                    onChange={(e) => setClientMethod(e.target.value)}
+                    className="w-full rounded-xl border border-black/12 bg-white px-3 py-2 text-xs outline-none dark:border-white/15 dark:bg-[#212121]"
+                  >
+                    <option value="Orange Money">Orange Money</option>
+                    <option value="Moov Money">Moov Money</option>
+                    <option value="Wave">Wave</option>
+                    <option value="Carte bancaire">Carte bancaire</option>
+                    <option value="Admin">Offert / Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Durée</label>
+                  <select
+                    value={clientDuration}
+                    onChange={(e) => setClientDuration(Number(e.target.value))}
+                    className="w-full rounded-xl border border-black/12 bg-white px-3 py-2 text-xs outline-none dark:border-white/15 dark:bg-[#212121]"
+                  >
+                    <option value={30}>30 jours (1 mois)</option>
+                    <option value={90}>90 jours (3 mois)</option>
+                    <option value={365}>365 jours (1 an)</option>
+                    <option value={0}>Sans expiration</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Référence / note (optionnel)</label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={clientNote}
+                    onChange={(e) => setClientNote(e.target.value)}
+                    placeholder="Ex. Reçu OM #1234"
+                    className="w-full rounded-xl border border-black/12 bg-white px-3 py-2 text-xs outline-none focus:border-black/35 dark:border-white/15 dark:bg-[#212121] dark:focus:border-white/40"
+                  />
+                </div>
+              </div>
+
+              {adminFeedback && (
+                <p
+                  className={`rounded-xl px-3 py-2 text-xs font-medium ${
+                    adminFeedback.type === 'ok'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-red-500/12 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  {adminFeedback.text}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting || !clientEmail.trim()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#0D0D0D] px-4 py-2.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-[#ECECEC] dark:text-[#212121]"
+              >
+                {submitting ? 'Activation en cours…' : 'Activer le forfait client'}
+              </button>
+            </form>
+
+            <div>
+              <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-[#8E8E8E]">
+                Accès enregistrés ({subs.length})
+              </h3>
+              {subs.length === 0 ? (
+                <p className="rounded-2xl border border-dashed border-black/12 py-8 text-center text-xs text-[#8E8E8E] dark:border-white/12">
+                  Aucun client payant enregistré pour le moment. Votre compte administrateur a déjà accès à tous les forfaits.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {subs.map((sub) => {
+                    const isActive = isSubscriptionCurrentlyActive(sub);
+                    const isExpired =
+                      sub.active && typeof sub.expiresAtMs === 'number' && sub.expiresAtMs > 0 && Date.now() > sub.expiresAtMs;
+                    const busy = busySubId === sub.id;
+                    const expLabel =
+                      typeof sub.expiresAtMs === 'number' && sub.expiresAtMs > 0
+                        ? new Date(sub.expiresAtMs).toLocaleDateString('fr-FR')
+                        : 'Illimité';
+                    return (
+                      <div
+                        key={sub.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/10 p-3 dark:border-white/12"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="truncate text-xs font-semibold">{sub.email}</p>
+                            <span className="rounded-md bg-black/6 px-2 py-0.5 text-[10.5px] font-semibold uppercase dark:bg-white/12">
+                              {sub.plan}
+                            </span>
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                                isActive
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : isExpired
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-black/8 text-[#666] dark:bg-white/10 dark:text-[#A8A8A8]'
+                              }`}
+                            >
+                              {isActive ? 'Actif' : isExpired ? 'Expiré' : 'Suspendu'}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-[#8E8E8E]">
+                            {sub.paymentMethod || 'Admin'} · Expire : {expLabel}
+                            {sub.note ? ` · ${sub.note}` : ''}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleToggleSub(sub)}
+                            className="rounded-full border border-black/12 px-3 py-1 text-[11px] font-medium hover:bg-black/5 disabled:opacity-50 dark:border-white/15 dark:hover:bg-white/10"
+                          >
+                            {sub.active ? 'Suspendre' : 'Réactiver'}
+                          </button>
+                          {confirmDeleteSubId === sub.id ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleDeleteSub(sub.id)}
+                              className="rounded-full bg-red-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-red-700"
+                            >
+                              Confirmer
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setConfirmDeleteSubId(sub.id)}
+                              title="Supprimer cet accès"
+                              className="rounded-full p-1.5 text-[#8E8E8E] hover:bg-red-500/12 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : selectedPaidPlan ? (
           <div className="mx-auto max-w-lg space-y-5">
             <div className="rounded-2xl border border-black/12 bg-black/3 p-5 dark:border-white/12 dark:bg-white/5">
               <div className="flex items-baseline justify-between gap-2">
@@ -1432,6 +1743,8 @@ export function PricingModal({
                     >
                       {active
                         ? 'Plan actuel'
+                        : isAdmin
+                        ? 'Activer (Admin)'
                         : plan.amountFcfa === 0
                         ? 'Passer au Gratuit'
                         : `Souscrire · ${plan.priceFcfa}`}
@@ -1476,3 +1789,4 @@ export function PricingModal({
     </ModalBackdrop>
   );
 }
+

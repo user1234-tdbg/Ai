@@ -37,6 +37,8 @@ import type {
   MemoryFact,
   ModelEngineId,
   StoredFileRecord,
+  SubscriptionPlanId,
+  SubscriptionRecord,
   ThinkingLevel,
   UserProfile,
 } from '../types/tdbg.ts';
@@ -1412,3 +1414,201 @@ export async function deletePushSubscription(subId: string): Promise<void> {
     // Non-fatal cleanup
   }
 }
+
+const VALID_PLANS = new Set<SubscriptionPlanId>(['free', 'standard', 'premium', 'ultimate']);
+const EMAIL_PATTERN = /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/;
+
+export function normalizeSubscriptionEmail(raw: string): string {
+  return String(raw || '').trim().toLowerCase().slice(0, 254);
+}
+
+export function isSubscriptionCurrentlyActive(sub: SubscriptionRecord | null | undefined): boolean {
+  if (!sub || !sub.active) return false;
+  if (sub.plan === 'free') return false;
+  if (typeof sub.expiresAtMs === 'number' && sub.expiresAtMs > 0 && Date.now() > sub.expiresAtMs) {
+    return false;
+  }
+  return true;
+}
+
+async function computeSubscriptionId(emailLower: string): Promise<string> {
+  const hex = await hashEndpointHex(`sub:${emailLower}`);
+  return sanitizeId(`sub_${hex}`, 'sub');
+}
+
+function mapSubscriptionDoc(id: string, data: Record<string, unknown>): SubscriptionRecord {
+  const planRaw = typeof data.plan === 'string' ? (data.plan as SubscriptionPlanId) : 'free';
+  return {
+    id: typeof data.id === 'string' && data.id ? data.id : id,
+    email: typeof data.email === 'string' ? data.email.toLowerCase() : '',
+    plan: VALID_PLANS.has(planRaw) ? planRaw : 'free',
+    active: Boolean(data.active),
+    paymentMethod:
+      typeof data.paymentMethod === 'string' && data.paymentMethod.trim()
+        ? data.paymentMethod.trim()
+        : undefined,
+    note: typeof data.note === 'string' && data.note.trim() ? data.note.trim() : undefined,
+    expiresAtMs:
+      typeof data.expiresAtMs === 'number' && Number.isFinite(data.expiresAtMs) && data.expiresAtMs > 0
+        ? Math.floor(data.expiresAtMs)
+        : undefined,
+    grantedBy: typeof data.grantedBy === 'string' ? data.grantedBy : '',
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export function subscribeUserSubscription(
+  account: GoogleAccountInfo | null,
+  onSubscription: (sub: SubscriptionRecord | null) => void
+): Unsubscribe {
+  if (!account?.uid || account.isAnonymous || !account.emailVerified || !account.email) {
+    onSubscription(null);
+    return () => {};
+  }
+  const emailLower = normalizeSubscriptionEmail(account.email);
+  if (!EMAIL_PATTERN.test(emailLower)) {
+    onSubscription(null);
+    return () => {};
+  }
+  const colPath = 'subscriptions';
+  const q = query(collection(db, colPath), where('email', '==', emailLower), limit(1));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.empty) {
+        onSubscription(null);
+        return;
+      }
+      const docSnap = snapshot.docs[0];
+      onSubscription(mapSubscriptionDoc(docSnap.id, docSnap.data() as Record<string, unknown>));
+    },
+    (error) => {
+      onSubscription(null);
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch {
+        // Logged in structured format; non-fatal fallback to free plan
+      }
+    }
+  );
+}
+
+export function subscribeAdminSubscriptions(
+  onSubscriptions: (items: SubscriptionRecord[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  const colPath = 'subscriptions';
+  const q = query(collection(db, colPath), limit(200));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        mapSubscriptionDoc(d.id, d.data() as Record<string, unknown>)
+      );
+      items.sort((a, b) => b.updatedAt - a.updatedAt);
+      onSubscriptions(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch {
+        // Logged in structured format
+      }
+    }
+  );
+}
+
+export interface GrantSubscriptionInput {
+  email: string;
+  plan: SubscriptionPlanId;
+  paymentMethod?: string;
+  note?: string;
+  durationDays?: number; // 0 or omitted = no expiration
+}
+
+export async function grantSubscription(
+  adminUid: string,
+  input: GrantSubscriptionInput
+): Promise<string> {
+  const emailLower = normalizeSubscriptionEmail(input.email);
+  if (!EMAIL_PATTERN.test(emailLower)) {
+    throw new Error('Veuillez saisir une adresse e-mail valide.');
+  }
+  if (!VALID_PLANS.has(input.plan) || input.plan === 'free') {
+    throw new Error('Choisissez un forfait payant (Standard, Premium ou Ultimate).');
+  }
+  const subId = await computeSubscriptionId(emailLower);
+  const path = `subscriptions/${subId}`;
+  const ref = doc(db, 'subscriptions', subId);
+  const paymentMethod = (input.paymentMethod || 'Orange Money').trim().slice(0, 40) || 'Admin';
+  const note = (input.note || '').trim().slice(0, 240);
+  const days =
+    typeof input.durationDays === 'number' && Number.isFinite(input.durationDays) && input.durationDays > 0
+      ? Math.floor(input.durationDays)
+      : 0;
+  const expiresAtMs = days > 0 ? clampTimestampMs(Date.now() + days * 24 * 60 * 60 * 1000) : 0;
+
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      const patch: Record<string, unknown> = {
+        plan: input.plan,
+        active: true,
+        paymentMethod,
+        expiresAtMs,
+        grantedBy: sanitizeId(adminUid, 'admin'),
+        updatedAt: serverTimestamp(),
+      };
+      if (note) patch.note = note;
+      await updateDoc(ref, patch);
+    } else {
+      const createData: Record<string, unknown> = {
+        id: subId,
+        email: emailLower,
+        plan: input.plan,
+        active: true,
+        paymentMethod,
+        expiresAtMs,
+        grantedBy: sanitizeId(adminUid, 'admin'),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (note) createData.note = note;
+      await setDoc(ref, createData);
+    }
+    return subId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function setSubscriptionActive(
+  subId: string,
+  adminUid: string,
+  active: boolean
+): Promise<void> {
+  const safeId = sanitizeId(subId, 'sub');
+  const path = `subscriptions/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'subscriptions', safeId), {
+      active: Boolean(active),
+      grantedBy: sanitizeId(adminUid, 'admin'),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSubscription(subId: string): Promise<void> {
+  const safeId = sanitizeId(subId, 'sub');
+  const path = `subscriptions/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'subscriptions', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

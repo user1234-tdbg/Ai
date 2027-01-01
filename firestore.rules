@@ -311,6 +311,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidSubscription(data, subId) {
+      return data.keys().hasAll(['id', 'email', 'plan', 'active', 'grantedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'email', 'plan', 'active',
+          'paymentMethod', 'note', 'expiresAtMs', 'grantedBy',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == subId && isValidId(data.id)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 254
+        && data.email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$')
+        && data.plan is string && data.plan in ['free', 'standard', 'premium', 'ultimate']
+        && data.active is bool
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 240))
+        && (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0 && data.expiresAtMs <= 4102444800000))
+        && data.grantedBy is string && isValidId(data.grantedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Strict PII Isolation) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -590,6 +610,38 @@ service cloud.firestore {
         isAdmin()
         || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && existing().ownerId == request.auth.uid)
       );
+    }
+
+    // --- Collection: /subscriptions/{subId} (Admin-granted paid plans; strict owner/admin PII isolation) ---
+    match /subscriptions/{subId} {
+      allow get: if isValidId(subId) && (
+        isAdmin()
+        || (isVerifiedUser() && request.auth.token.email is string && existing().email == request.auth.token.email.lower())
+      );
+
+      allow list: if isAdmin()
+        || (isVerifiedUser() && request.auth.token.email is string && existing().email == request.auth.token.email.lower());
+
+      allow create: if isAdmin()
+        && isValidId(subId)
+        && isValidSubscription(incoming(), subId)
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(subId)
+        && isValidSubscription(incoming(), subId)
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().grantedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'plan', 'active', 'paymentMethod', 'note', 'expiresAtMs', 'grantedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(subId);
     }
   }
 }

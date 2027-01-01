@@ -519,6 +519,67 @@
         }
       },
       "required": ["id", "ownerId", "endpoint", "p256dh", "auth", "isGuest", "deviceType", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Admin-managed paid plan entitlement keyed by a deterministic hash of the customer's verified lowercase email. Readable only by the verified owner or admin; writable strictly by the verified admin.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic subscription ID derived from SHA-256 of normalized lowercase email."
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 254,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$",
+          "description": "Normalized lowercase verified email address of the paying customer."
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "standard", "premium", "ultimate"],
+          "description": "Active subscription tier granted by TDBG FOUNDATION."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the paid subscription is currently active."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Payment channel used (Orange Money, Moov Money, Wave, Carte bancaire, Admin, Autre)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional payment reference or customer note."
+        },
+        "expiresAtMs": {
+          "type": "integer",
+          "description": "Optional expiration timestamp in ms (0 or omitted means no expiration)."
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin Firebase Auth UID who granted or last updated the entitlement."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["id", "email", "plan", "active", "grantedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -557,6 +618,10 @@
     "/pushSubscriptions/{subId}": {
       "schema": { "$ref": "#/entities/PushSubscription" },
       "description": "Per-device Web Push subscriptions strictly isolated to owner writes and admin-only reads."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Admin-managed paid plan entitlements readable only by the matching verified email owner or verified admin."
     }
   }
 }
