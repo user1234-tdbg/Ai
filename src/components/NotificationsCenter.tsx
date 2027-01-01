@@ -264,8 +264,11 @@ interface NotificationsModalProps {
   onClose: () => void;
   notifications: BroadcastNotification[];
   readIds: Set<string>;
+  dismissedIds: Set<string>;
   onMarkRead: (id: string) => void;
   onMarkAllRead: () => void;
+  onDismissNotif: (id: string) => void;
+  onDismissAllNotifs: () => void;
   isAdmin: boolean;
   adminUid?: string;
   account?: GoogleAccountInfo | null;
@@ -276,8 +279,11 @@ export function NotificationsModal({
   onClose,
   notifications,
   readIds,
+  dismissedIds,
   onMarkRead,
   onMarkAllRead,
+  onDismissNotif,
+  onDismissAllNotifs,
   isAdmin,
   adminUid,
   account,
@@ -334,10 +340,10 @@ export function NotificationsModal({
 
   if (!open) return null;
 
-  const visibleInbox = notifications.filter((n) => n.active);
+  const visibleInbox = notifications.filter((n) => n.active && !dismissedIds.has(n.id));
   const unreadInInbox = visibleInbox.filter((n) => !readIds.has(n.id)).length;
   const totalViews = notifications.reduce((sum, n) => sum + (n.viewCount || 0), 0);
-  const activeCount = visibleInbox.length;
+  const activeCount = notifications.filter((n) => n.active).length;
 
   const handleEnableDeviceAlerts = async () => {
     const res = await requestNotificationPermission();
@@ -591,6 +597,17 @@ export function NotificationsModal({
                 <span className="hidden sm:inline">Tout lire</span>
               </button>
             )}
+            {tab === 'inbox' && visibleInbox.length > 0 && (
+              <button
+                type="button"
+                onClick={onDismissAllNotifs}
+                title="Supprimer toutes les notifications de la boîte de réception"
+                className="inline-flex items-center gap-1 rounded-full border border-black/10 px-2.5 py-1 text-[12px] font-medium text-[#5D5D5D] transition-colors hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-600 dark:border-white/12 dark:text-[#B4B4B4] dark:hover:text-red-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Tout supprimer</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onClose}
@@ -717,6 +734,19 @@ export function NotificationsModal({
                                 <span>Marquer comme lu</span>
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDismissNotif(n.id);
+                              }}
+                              title="Supprimer de la boîte de réception"
+                              aria-label="Supprimer cette notification"
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-medium text-[#8E8E8E] transition-colors hover:bg-red-500/12 hover:text-red-600 dark:hover:text-red-400"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Supprimer</span>
+                            </button>
                           </div>
                         </div>
                       </div>

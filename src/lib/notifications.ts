@@ -151,6 +151,7 @@ export function notifyIfBackground(opts: {
 }
 
 const READ_NOTIFS_KEY = 'tdbg_read_notifs_v1';
+const DISMISSED_NOTIFS_KEY = 'tdbg_dismissed_notifs_v1';
 const TOASTED_NOTIFS_KEY = 'tdbg_toasted_notifs_v1';
 const MAX_TRACKED_NOTIFS = 120;
 
@@ -189,6 +190,25 @@ export function markNotificationRead(id: string): Set<string> {
 export function markAllNotificationsRead(ids: string[]): Set<string> {
   const merged = Array.from(new Set([...readIdList(READ_NOTIFS_KEY), ...ids]));
   writeIdList(READ_NOTIFS_KEY, merged);
+  return new Set(merged);
+}
+
+export function loadDismissedNotificationIds(): Set<string> {
+  return new Set(readIdList(DISMISSED_NOTIFS_KEY));
+}
+
+export function dismissNotification(id: string): Set<string> {
+  const list = readIdList(DISMISSED_NOTIFS_KEY);
+  if (!list.includes(id)) {
+    list.push(id);
+    writeIdList(DISMISSED_NOTIFS_KEY, list);
+  }
+  return new Set(list);
+}
+
+export function dismissAllNotifications(ids: string[]): Set<string> {
+  const merged = Array.from(new Set([...readIdList(DISMISSED_NOTIFS_KEY), ...ids]));
+  writeIdList(DISMISSED_NOTIFS_KEY, merged);
   return new Set(merged);
 }
 

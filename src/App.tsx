@@ -45,7 +45,10 @@ import {
   togglePinConversationInCloud,
 } from './lib/firestore.ts';
 import {
+  dismissAllNotifications,
+  dismissNotification,
   isNotificationsEnabled,
+  loadDismissedNotificationIds,
   loadReadNotificationIds,
   loadToastedNotificationIds,
   loadViewedNotificationIds,
@@ -129,6 +132,9 @@ export default function App() {
   const [showNotifPrompt, setShowNotifPrompt] = useState(false);
   const [broadcastNotifs, setBroadcastNotifs] = useState<BroadcastNotification[]>([]);
   const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => loadReadNotificationIds());
+  const [dismissedNotifIds, setDismissedNotifIds] = useState<Set<string>>(() =>
+    loadDismissedNotificationIds()
+  );
   const [toastNotif, setToastNotif] = useState<BroadcastNotification | null>(null);
   const [cloudSubscription, setCloudSubscription] = useState<SubscriptionRecord | null>(null);
   const [adminPlanChoice, setAdminPlanChoice] = useState<SubscriptionPlanId>('ultimate');
@@ -315,9 +321,14 @@ export default function App() {
       (items) => {
         setBroadcastNotifs(items);
         const readSet = loadReadNotificationIds();
+        const dismissedSet = loadDismissedNotificationIds();
         const toastedSet = loadToastedNotificationIds();
         const newestUnread = items.find(
-          (n) => n.active && !readSet.has(n.id) && !toastedSet.has(n.id)
+          (n) =>
+            n.active &&
+            !readSet.has(n.id) &&
+            !dismissedSet.has(n.id) &&
+            !toastedSet.has(n.id)
         );
         if (newestUnread) {
           markNotificationToasted(newestUnread.id);
@@ -361,8 +372,11 @@ export default function App() {
   }, [notificationsOpen, broadcastNotifs, uid, isAdmin, recordViewOnce]);
 
   const unreadNotifCount = useMemo(
-    () => broadcastNotifs.filter((n) => n.active && !readNotifIds.has(n.id)).length,
-    [broadcastNotifs, readNotifIds]
+    () =>
+      broadcastNotifs.filter(
+        (n) => n.active && !readNotifIds.has(n.id) && !dismissedNotifIds.has(n.id)
+      ).length,
+    [broadcastNotifs, readNotifIds, dismissedNotifIds]
   );
 
   const handleMarkNotifRead = useCallback((id: string) => {
@@ -370,10 +384,28 @@ export default function App() {
   }, []);
 
   const handleMarkAllNotifsRead = useCallback(() => {
-    const activeIds = broadcastNotifs.filter((n) => n.active).map((n) => n.id);
+    const activeIds = broadcastNotifs
+      .filter((n) => n.active && !dismissedNotifIds.has(n.id))
+      .map((n) => n.id);
     if (activeIds.length === 0) return;
     setReadNotifIds(markAllNotificationsRead(activeIds));
-  }, [broadcastNotifs]);
+  }, [broadcastNotifs, dismissedNotifIds]);
+
+  const handleDismissNotifFromInbox = useCallback((id: string) => {
+    setDismissedNotifIds(dismissNotification(id));
+    setReadNotifIds(markNotificationRead(id));
+    setToastNotif((prev) => (prev?.id === id ? null : prev));
+  }, []);
+
+  const handleDismissAllNotifsFromInbox = useCallback(() => {
+    const visibleIds = broadcastNotifs
+      .filter((n) => n.active && !dismissedNotifIds.has(n.id))
+      .map((n) => n.id);
+    if (visibleIds.length === 0) return;
+    setDismissedNotifIds(dismissAllNotifications(visibleIds));
+    setReadNotifIds(markAllNotificationsRead(visibleIds));
+    setToastNotif(null);
+  }, [broadcastNotifs, dismissedNotifIds]);
 
   const handleDismissToast = useCallback((id: string) => {
     setToastNotif((prev) => (prev?.id === id ? null : prev));
@@ -1205,8 +1237,11 @@ export default function App() {
         onClose={handleCloseNotifications}
         notifications={broadcastNotifs}
         readIds={readNotifIds}
+        dismissedIds={dismissedNotifIds}
         onMarkRead={handleMarkNotifRead}
         onMarkAllRead={handleMarkAllNotifsRead}
+        onDismissNotif={handleDismissNotifFromInbox}
+        onDismissAllNotifs={handleDismissAllNotifsFromInbox}
         isAdmin={isAdmin}
         adminUid={googleUser?.uid}
         account={googleUser}
