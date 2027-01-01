@@ -60,7 +60,9 @@ export async function fetchPushServerConfig(forceRefresh = false): Promise<PushS
       publicKey: typeof data.publicKey === 'string' ? data.publicKey : null,
       error: typeof data.error === 'string' && data.error.trim() ? data.error.trim() : null,
     };
-    cachedConfig = { value, expiresAt: Date.now() + 60 * 1000 };
+    if (value.configured) {
+      cachedConfig = { value, expiresAt: Date.now() + 60 * 1000 };
+    }
     return value;
   } catch {
     return {
@@ -85,7 +87,7 @@ function getActiveSwRegistration(): Promise<ServiceWorkerRegistration | undefine
       if (reg?.active) return reg;
       return navigator.serviceWorker.ready;
     }),
-    new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 8000)),
+    new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 12000)),
   ]);
 }
 

@@ -88,10 +88,16 @@ export async function sendAppNotification(opts: {
       ? opts.url
       : '/';
 
-  // Prefer Service Worker notification when available (works cleanly on installed PWAs & Android notification bar)
+  // Prefer active Service Worker notification (required on Android Chrome & installed PWAs for OS notification bar)
   try {
     if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
+      let reg = await navigator.serviceWorker.getRegistration();
+      if (!reg?.active) {
+        reg = await Promise.race([
+          navigator.serviceWorker.ready,
+          new Promise<undefined>((resolve) => window.setTimeout(() => resolve(undefined), 2500)),
+        ]);
+      }
       if (reg?.showNotification) {
         const swOptions: NotificationOptions & {
           renotify?: boolean;

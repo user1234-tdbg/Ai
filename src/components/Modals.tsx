@@ -34,6 +34,7 @@ import {
   sendAppNotification,
   setNotificationsEnabled,
 } from '../lib/notifications.ts';
+import { syncDevicePushSubscription } from '../lib/pushClient.ts';
 import {
   deleteSubscription,
   grantSubscription,
@@ -477,6 +478,9 @@ export function SettingsModal({
     if (res === 'granted') {
       onUpdateProfile({ notifyResponses: true });
       setNotifFeedback(ts.notifActive);
+      if (googleUser?.uid) {
+        void syncDevicePushSubscription(googleUser);
+      }
       void sendAppNotification({
         title: 'TDBG AI',
         body: ts.notifActive,

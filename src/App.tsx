@@ -265,9 +265,13 @@ export default function App() {
   const handleAcceptNotifPrompt = useCallback(() => {
     setShowNotifPrompt(false);
     markAutoPromptNotificationsAttempted();
-    void requestNotificationPermission().then((res) => {
-      if (res === 'granted' && googleUserRef.current?.uid) {
-        void syncDevicePushSubscription(googleUserRef.current);
+    void requestNotificationPermission().then(async (res) => {
+      if (res !== 'granted') return;
+      const account = googleUserRef.current?.uid
+        ? googleUserRef.current
+        : await ensureAnonymousSession();
+      if (account?.uid) {
+        void syncDevicePushSubscription(account);
       }
     });
   }, []);
@@ -282,9 +286,27 @@ export default function App() {
     if (!authReady || !uid || sharedIdParam) return;
     if (typeof window === 'undefined' || !('Notification' in window)) return;
     if (Notification.permission !== 'granted') return;
-    if (googleUserRef.current) {
-      void syncDevicePushSubscription(googleUserRef.current);
-    }
+
+    let subscribedThisCycle = false;
+    const trySync = () => {
+      if (subscribedThisCycle || !googleUserRef.current) return;
+      void syncDevicePushSubscription(googleUserRef.current).then((status) => {
+        if (status === 'subscribed') subscribedThisCycle = true;
+      });
+    };
+
+    trySync();
+    const onVisibleOrOnline = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        trySync();
+      }
+    };
+    window.addEventListener('online', trySync);
+    document.addEventListener('visibilitychange', onVisibleOrOnline);
+    return () => {
+      window.removeEventListener('online', trySync);
+      document.removeEventListener('visibilitychange', onVisibleOrOnline);
+    };
   }, [authReady, uid, isAnon, sharedIdParam]);
 
   const recordViewOnce = useCallback(
@@ -337,7 +359,8 @@ export default function App() {
           // Push a native OS notification-bar alert like WhatsApp (merged by tag with Web Push so it never duplicates)
           const isBackground =
             typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
-          const isFreshBroadcast = Date.now() - newestUnread.createdAt < 2 * 60 * 1000;
+          const createdAtMs = newestUnread.createdAt > 0 ? newestUnread.createdAt : Date.now();
+          const isFreshBroadcast = Date.now() - createdAtMs < 2 * 60 * 1000;
           if (isNotificationsEnabled() && (isBackground || isFreshBroadcast)) {
             void sendAppNotification({
               title: newestUnread.title,

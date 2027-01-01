@@ -106,10 +106,10 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(title, options),
-      syncBackgroundUpdates(),
-    ])
+    self.registration
+      .showNotification(title, options)
+      .catch(() => {})
+      .then(() => syncBackgroundUpdates())
   );
 });
 

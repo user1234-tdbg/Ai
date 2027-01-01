@@ -581,7 +581,9 @@ service cloud.firestore {
     match /pushSubscriptions/{subId} {
       allow get: if isValidId(subId) && (
         isAdmin()
-        || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && existing().ownerId == request.auth.uid)
+        || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && (
+          resource == null || existing().ownerId == request.auth.uid
+        ))
       );
 
       allow list: if isAdmin();
