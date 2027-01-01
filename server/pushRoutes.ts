@@ -1,9 +1,24 @@
 import express, { type Request, type Response } from 'express';
-import { sendNotification, setVapidDetails } from 'web-push';
-import { getApps, initializeApp, getApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
 import fs from 'fs';
 import path from 'path';
+
+type WebPushClient = typeof import('web-push');
+let cachedWebPush: WebPushClient | null = null;
+
+async function getWebPush(): Promise<WebPushClient> {
+  if (cachedWebPush) return cachedWebPush;
+  const mod = (await import('web-push')) as unknown as WebPushClient & {
+    default?: WebPushClient;
+  };
+  const resolved =
+    mod && typeof mod.setVapidDetails === 'function'
+      ? mod
+      : mod?.default && typeof mod.default.setVapidDetails === 'function'
+        ? mod.default
+        : mod;
+  cachedWebPush = resolved;
+  return resolved;
+}
 
 const ADMIN_EMAIL = 'tdbgpaules@gmail.com';
 const MAX_SUBSCRIPTIONS_PER_BATCH = 500;
@@ -91,7 +106,11 @@ function getFirebaseProjectId(): string {
   return DEFAULT_PROJECT_ID;
 }
 
-function getVerifyAuth() {
+async function getVerifyAuth() {
+  const [{ getApps, initializeApp, getApp }, { getAuth }] = await Promise.all([
+    import('firebase-admin/app'),
+    import('firebase-admin/auth'),
+  ]);
   const projectId = getFirebaseProjectId();
   const adminApp = getApps().length > 0 ? getApp() : initializeApp({ projectId });
   return getAuth(adminApp);
@@ -132,22 +151,25 @@ function getVapidConfig(): { publicKey: string; privateKey: string; subject: str
 }
 
 let vapidInitializedFor: string | null = null;
-function ensureWebPushConfigured(): {
+async function ensureWebPushConfigured(): Promise<{
   cfg: { publicKey: string; privateKey: string; subject: string } | null;
+  webPush: WebPushClient | null;
   error: string | null;
-} {
+}> {
   const cfg = getVapidConfig();
   if (!cfg) {
     return {
       cfg: null,
+      webPush: null,
       error:
         'Variables VAPID_PUBLIC_KEY et/ou VAPID_PRIVATE_KEY absentes sur ce serveur (vérifiez Vercel et redéployez).',
     };
   }
+  const webPush = await getWebPush();
   const sig = `${cfg.subject}|${cfg.publicKey}`;
   if (vapidInitializedFor !== sig) {
     try {
-      setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+      webPush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
       vapidInitializedFor = sig;
     } catch (err: any) {
       vapidInitializedFor = null;
@@ -165,10 +187,10 @@ function ensureWebPushConfigured(): {
           'VAPID_SUBJECT invalide (utilisez mailto:tdbgpaules@gmail.com sans chevrons ni espaces).';
       }
       console.error('[TDBG Push] Invalid VAPID config:', err?.message || err);
-      return { cfg: null, error: friendly };
+      return { cfg: null, webPush: null, error: friendly };
     }
   }
-  return { cfg, error: null };
+  return { cfg, webPush, error: null };
 }
 
 function summarizePushError(statusCode: number, rawBody: string): string {
@@ -218,13 +240,22 @@ function validateSubscription(raw: unknown): IncomingSubscription | null {
 
 export function registerPushRoutes(app: express.Express): void {
   // Public endpoint returning only the intentionally public VAPID key (never the private key)
-  app.get('/api/push/config', (_req: Request, res: Response) => {
-    const { cfg, error } = ensureWebPushConfigured();
-    res.json({
-      configured: Boolean(cfg),
-      publicKey: cfg ? cfg.publicKey : null,
-      error: cfg ? null : error,
-    });
+  app.get('/api/push/config', async (_req: Request, res: Response) => {
+    try {
+      const { cfg, error } = await ensureWebPushConfigured();
+      return res.json({
+        configured: Boolean(cfg),
+        publicKey: cfg ? cfg.publicKey : null,
+        error: cfg ? null : error,
+      });
+    } catch (err: any) {
+      console.error('[TDBG Push] Config error:', err?.message || err);
+      return res.json({
+        configured: false,
+        publicKey: null,
+        error: 'Configuration Push temporairement indisponible.',
+      });
+    }
   });
 
   // Admin-only broadcast endpoint: verifies Firebase ID token (no IAM needed)
@@ -237,7 +268,7 @@ export function registerPushRoutes(app: express.Express): void {
         return res.status(401).json({ error: 'Authentification administrateur requise.' });
       }
 
-      const verifyAuth = getVerifyAuth();
+      const verifyAuth = await getVerifyAuth();
 
       let decoded;
       try {
@@ -252,8 +283,8 @@ export function registerPushRoutes(app: express.Express): void {
         return res.status(403).json({ error: 'Accès réservé à l’administrateur.' });
       }
 
-      const { cfg, error: vapidErr } = ensureWebPushConfigured();
-      if (!cfg) {
+      const { cfg, webPush, error: vapidErr } = await ensureWebPushConfigured();
+      if (!cfg || !webPush) {
         return res.status(503).json({
           configured: false,
           error:
@@ -309,7 +340,7 @@ export function registerPushRoutes(app: express.Express): void {
         await Promise.all(
           chunk.map(async (sub) => {
             try {
-              await sendNotification(
+              await webPush.sendNotification(
                 {
                   endpoint: sub.endpoint,
                   keys: {
