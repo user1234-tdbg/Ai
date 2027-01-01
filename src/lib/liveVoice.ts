@@ -355,7 +355,7 @@ export class LiveVoiceController {
             responseModalities: ['AUDIO'],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: tokenData.voiceName || this.opts.voiceName || 'Zephyr' },
+                prebuiltVoiceConfig: { voiceName: tokenData.voiceName || this.opts.voiceName || 'Charon' },
               },
             },
           },

@@ -18,10 +18,10 @@ import {
 } from '../lib/liveVoice.ts';
 
 const VOICE_OPTIONS = [
+  { id: 'Charon', label: 'Charon', desc: 'Grave & posée' },
   { id: 'Zephyr', label: 'Zephyr', desc: 'Naturelle & chaleureuse' },
   { id: 'Kore', label: 'Kore', desc: 'Claire & posée' },
   { id: 'Puck', label: 'Puck', desc: 'Dynamique & vive' },
-  { id: 'Charon', label: 'Charon', desc: 'Grave & calme' },
   { id: 'Aoede', label: 'Aoede', desc: 'Douce & fluide' },
   { id: 'Fenrir', label: 'Fenrir', desc: 'Assurée & expressive' },
 ];
@@ -46,7 +46,7 @@ export function LiveVoiceModal({
   language,
   history,
   customInstructions,
-  defaultVoice = 'Zephyr',
+  defaultVoice = 'Charon',
   defaultCaptions = false,
   enableWebSearch = true,
   prewarmedStream,

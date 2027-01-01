@@ -3052,7 +3052,7 @@ export const ChatGPTMain = memo(function ChatGPTMain({
             ? `\nStyle / traits souhaités : ${profile.personalityTraits.join(', ')}.`
             : ''
         }`.trim()}
-        defaultVoice={profile.voiceName || 'Zephyr'}
+        defaultVoice={profile.voiceName || 'Charon'}
         defaultCaptions={profile.voiceCaptions === true}
         enableWebSearch={profile.voiceWebSearch !== false}
         history={voiceHistory}

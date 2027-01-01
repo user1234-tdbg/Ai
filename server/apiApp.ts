@@ -437,7 +437,7 @@ app.post('/api/live/token', async (req, res) => {
     } = req.body ?? {};
 
     const safeEnableWebSearch = enableWebSearch !== false;
-    const voiceName = ALLOWED_LIVE_VOICES.has(String(rawVoice)) ? String(rawVoice) : 'Zephyr';
+    const voiceName = ALLOWED_LIVE_VOICES.has(String(rawVoice)) ? String(rawVoice) : 'Charon';
     const systemInstruction = buildLiveVoiceSystemInstruction({
       language: typeof language === 'string' ? language : 'fr',
       history: Array.isArray(history) ? history : [],

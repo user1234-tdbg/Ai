@@ -34,7 +34,7 @@ export function getDefaultProfile(): UserProfile {
     theme: resolveSystemTheme(),
     themeMode: 'system',
     accentColor: 'blue',
-    voiceName: 'Zephyr',
+    voiceName: 'Charon',
     voiceWebSearch: true,
     voiceCaptions: false,
     autoWebSearch: true,
@@ -113,6 +113,12 @@ export function loadProfile(): UserProfile {
         merged.plan = 'free';
       }
       localStorage.setItem(resetPreBillingPlanKey, '1');
+      migrated = true;
+    }
+    const charonVoiceMigrationKey = 'tdbg_voice_default_charon_v1';
+    if (!localStorage.getItem(charonVoiceMigrationKey)) {
+      merged.voiceName = 'Charon';
+      localStorage.setItem(charonVoiceMigrationKey, '1');
       migrated = true;
     }
     if (

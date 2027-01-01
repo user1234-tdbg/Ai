@@ -127,7 +127,7 @@ async function startServer() {
       const safeLanguage = typeof setup.language === 'string' ? setup.language : 'fr';
       const voiceName = ALLOWED_LIVE_VOICES.has(String(setup.voiceName))
         ? String(setup.voiceName)
-        : 'Zephyr';
+        : 'Charon';
       const systemInstruction = buildLiveVoiceSystemInstruction({
         language: safeLanguage,
         history: setup.history,

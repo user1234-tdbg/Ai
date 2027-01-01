@@ -390,10 +390,10 @@ const ACCENT_OPTIONS: Array<{ id: AccentColorId; label: string; dot: string }> =
 ];
 
 const VOICE_OPTIONS_SETTINGS: Array<{ id: VoiceId; label: string; desc: string }> = [
+  { id: 'Charon', label: 'Charon', desc: 'Grave & posée' },
   { id: 'Zephyr', label: 'Zephyr', desc: 'Naturelle & chaleureuse' },
   { id: 'Kore', label: 'Kore', desc: 'Claire & posée' },
   { id: 'Puck', label: 'Puck', desc: 'Dynamique & vive' },
-  { id: 'Charon', label: 'Charon', desc: 'Grave & calme' },
   { id: 'Aoede', label: 'Aoede', desc: 'Douce & fluide' },
   { id: 'Fenrir', label: 'Fenrir', desc: 'Assurée & expressive' },
 ];
@@ -982,7 +982,7 @@ export function SettingsModal({
                   <p className="text-[11px] text-[#8E8E8E]">{ts.defaultVoiceDesc}</p>
                 </div>
                 <select
-                  value={profile.voiceName || 'Zephyr'}
+                  value={profile.voiceName || 'Charon'}
                   onChange={(e) => {
                     onUpdateProfile({ voiceName: e.target.value as VoiceId });
                     flashSaved();
