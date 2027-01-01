@@ -361,6 +361,164 @@
         }
       },
       "required": ["id", "ownerId", "role", "content", "createdAtMs", "createdAt"]
+    },
+    "BroadcastNotification": {
+      "title": "BroadcastNotification",
+      "description": "Admin-authored broadcast notification delivered in real time to active and returning users (including anonymous guests and irregular visitors).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Notification document ID."
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Admin Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Short notification headline."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 600,
+          "description": "Full notification message text."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["info", "feature", "update", "alert"],
+          "description": "Notification category for icon and accent."
+        },
+        "target": {
+          "type": "string",
+          "enum": ["all", "guests", "signed_in"],
+          "description": "Target audience scope."
+        },
+        "actionLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Optional CTA button label."
+        },
+        "actionUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "pattern": "^https?://.*$",
+          "description": "Optional CTA link URL."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the notification is currently active and visible to users."
+        },
+        "viewCount": {
+          "type": "integer",
+          "description": "Atomic count of unique users/guests who viewed the notification."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["id", "createdBy", "title", "body", "kind", "target", "active", "createdAt", "updatedAt"]
+    },
+    "NotificationView": {
+      "title": "NotificationView",
+      "description": "Immutable unique view receipt created atomically once per user or anonymous guest when viewing a broadcast notification.",
+      "type": "object",
+      "properties": {
+        "notifId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent notification ID."
+        },
+        "viewerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the viewer matching document ID."
+        },
+        "isGuest": {
+          "type": "boolean",
+          "description": "True when viewed by an anonymous guest session."
+        },
+        "viewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server view timestamp."
+        }
+      },
+      "required": ["notifId", "viewerId", "isGuest", "viewedAt"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push device subscription owned by a signed-in user or anonymous guest; readable only by the owner or verified admin for OS notification-bar delivery.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic subscription ID scoped to user + endpoint hash."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "endpoint": {
+          "type": "string",
+          "maxLength": 1000,
+          "pattern": "^https://.*$",
+          "description": "Browser Web Push HTTPS endpoint URL."
+        },
+        "p256dh": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^[A-Za-z0-9\\-_=]+$",
+          "description": "Base64url ECDH public key for Web Push payload encryption."
+        },
+        "auth": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9\\-_=]+$",
+          "description": "Base64url auth secret for Web Push payload encryption."
+        },
+        "isGuest": {
+          "type": "boolean",
+          "description": "True when subscribed from an anonymous guest session."
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "tablet", "desktop"],
+          "description": "Coarse device category."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["id", "ownerId", "endpoint", "p256dh", "auth", "isGuest", "deviceType", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -387,6 +545,18 @@
     "/sharedChats/{shareId}": {
       "schema": { "$ref": "#/entities/SharedChat" },
       "description": "Public read-by-ID conversation snapshots without PII."
+    },
+    "/broadcastNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotification" },
+      "description": "Admin-managed broadcast notifications readable by targeted users (including anonymous guests)."
+    },
+    "/broadcastNotifications/{notifId}/views/{viewerId}": {
+      "schema": { "$ref": "#/entities/NotificationView" },
+      "description": "Immutable unique view receipt per user/guest used for atomic notification view counting."
+    },
+    "/pushSubscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/PushSubscription" },
+      "description": "Per-device Web Push subscriptions strictly isolated to owner writes and admin-only reads."
     }
   }
 }

@@ -35,6 +35,7 @@ import {
   extractFileContent,
   UserFacingFileError,
 } from './extractors.ts';
+import { registerPushRoutes } from './pushRoutes.ts';
 import type {
   ModelEngineId,
   ResponseStyle,
@@ -111,7 +112,8 @@ const RATE_MAX_HEAVY = 18;
 const RATE_MAX_LIVE_TOKEN = 12;
 
 function getRateTier(path: string): { tier: string; limit: number } | null {
-  if (path === '/models' || path === '/health') return null;
+  if (path === '/models' || path === '/health' || path === '/push/config') return null;
+  if (path === '/push/send') return { tier: 'push', limit: 15 };
   if (path === '/live/token') return { tier: 'live', limit: RATE_MAX_LIVE_TOKEN };
   if (path === '/omni/image' || path === '/image/concept' || path === '/fusion') {
     return { tier: 'heavy', limit: RATE_MAX_HEAVY };
@@ -1748,6 +1750,8 @@ Rules:
   }
 });
 
+// Web Push (VAPID) routes for real OS notification-bar alerts
+registerPushRoutes(app);
 
 // Global error handler — never expose stack traces, parser internals, or file paths
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {

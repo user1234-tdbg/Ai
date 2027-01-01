@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getCountFromServer,
   getDocFromServer,
   getDocs,
   getFirestore,
@@ -12,6 +13,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -25,6 +27,9 @@ import { auth, type GoogleAccountInfo } from './auth.ts';
 import { compressImageForStorage } from './imageGallery.ts';
 import type {
   Attachment,
+  BroadcastNotification,
+  BroadcastNotificationKind,
+  BroadcastNotificationTarget,
   ChatMessage,
   CitationSource,
   Conversation,
@@ -1080,4 +1085,330 @@ export async function migrateLocalConversationsToCloud(
     }
   }
   return migrated;
+}
+
+const VALID_NOTIF_KINDS = new Set<BroadcastNotificationKind>(['info', 'feature', 'update', 'alert']);
+const VALID_NOTIF_TARGETS = new Set<BroadcastNotificationTarget>(['all', 'guests', 'signed_in']);
+
+function mapBroadcastNotification(id: string, data: Record<string, unknown>): BroadcastNotification {
+  const kindRaw = typeof data.kind === 'string' ? (data.kind as BroadcastNotificationKind) : 'info';
+  const targetRaw = typeof data.target === 'string' ? (data.target as BroadcastNotificationTarget) : 'all';
+  return {
+    id: typeof data.id === 'string' && data.id ? data.id : id,
+    createdBy: typeof data.createdBy === 'string' ? data.createdBy : '',
+    title: typeof data.title === 'string' ? data.title : '',
+    body: typeof data.body === 'string' ? data.body : '',
+    kind: VALID_NOTIF_KINDS.has(kindRaw) ? kindRaw : 'info',
+    target: VALID_NOTIF_TARGETS.has(targetRaw) ? targetRaw : 'all',
+    actionLabel: typeof data.actionLabel === 'string' && data.actionLabel.trim() ? data.actionLabel.trim() : undefined,
+    actionUrl:
+      typeof data.actionUrl === 'string' && /^https?:\/\//i.test(data.actionUrl.trim())
+        ? data.actionUrl.trim()
+        : undefined,
+    active: Boolean(data.active),
+    viewCount:
+      typeof data.viewCount === 'number' && Number.isFinite(data.viewCount) && data.viewCount >= 0
+        ? Math.floor(data.viewCount)
+        : 0,
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+export function subscribeBroadcastNotifications(
+  account: GoogleAccountInfo | null,
+  isAdmin: boolean,
+  onNotifications: (items: BroadcastNotification[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  if (!account?.uid) {
+    return () => {};
+  }
+  const colPath = 'broadcastNotifications';
+  const q = isAdmin
+    ? query(collection(db, colPath), limit(60))
+    : account.isAnonymous
+    ? query(
+        collection(db, colPath),
+        where('active', '==', true),
+        where('target', 'in', ['all', 'guests']),
+        limit(25)
+      )
+    : query(
+        collection(db, colPath),
+        where('active', '==', true),
+        where('target', 'in', ['all', 'signed_in']),
+        limit(25)
+      );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs.map((d) =>
+        mapBroadcastNotification(d.id, d.data() as Record<string, unknown>)
+      );
+      items.sort((a, b) => b.createdAt - a.createdAt);
+      onNotifications(items);
+    },
+    (error) => {
+      if (onError) onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, colPath);
+      } catch {
+        // Error already logged in structured format
+      }
+    }
+  );
+}
+
+export interface CreateBroadcastNotificationInput {
+  title: string;
+  body: string;
+  kind: BroadcastNotificationKind;
+  target: BroadcastNotificationTarget;
+  actionLabel?: string;
+  actionUrl?: string;
+}
+
+export async function createBroadcastNotification(
+  adminUid: string,
+  input: CreateBroadcastNotificationInput
+): Promise<string> {
+  const notifId = `n_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const path = `broadcastNotifications/${notifId}`;
+  const title = input.title.trim().slice(0, 100);
+  const body = input.body.trim().slice(0, 600);
+  if (!title || !body) {
+    throw new Error('Le titre et le message sont obligatoires.');
+  }
+  const kind: BroadcastNotificationKind = VALID_NOTIF_KINDS.has(input.kind) ? input.kind : 'info';
+  const target: BroadcastNotificationTarget = VALID_NOTIF_TARGETS.has(input.target) ? input.target : 'all';
+  const rawActionUrl = (input.actionUrl || '').trim().slice(0, 500);
+  const rawActionLabel = (input.actionLabel || '').trim().slice(0, 40);
+
+  if (rawActionUrl && !/^https?:\/\/.+/i.test(rawActionUrl)) {
+    throw new Error('Le lien doit commencer par https:// ou http://');
+  }
+
+  const payload: Record<string, unknown> = {
+    id: notifId,
+    createdBy: sanitizeId(adminUid, 'admin'),
+    title,
+    body,
+    kind,
+    target,
+    active: true,
+    viewCount: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (rawActionUrl) {
+    payload.actionUrl = rawActionUrl;
+    payload.actionLabel = rawActionLabel || 'Ouvrir';
+  }
+
+  try {
+    await setDoc(doc(db, 'broadcastNotifications', notifId), payload);
+    return notifId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function setBroadcastNotificationActive(
+  notifId: string,
+  active: boolean
+): Promise<void> {
+  const safeId = sanitizeId(notifId, 'n');
+  const path = `broadcastNotifications/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'broadcastNotifications', safeId), {
+      active: Boolean(active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteBroadcastNotification(notifId: string): Promise<void> {
+  const safeId = sanitizeId(notifId, 'n');
+  const path = `broadcastNotifications/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'broadcastNotifications', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function recordBroadcastNotificationView(
+  notifId: string,
+  account: GoogleAccountInfo
+): Promise<'recorded' | 'already' | 'error'> {
+  if (!account?.uid || !auth.currentUser || auth.currentUser.uid !== account.uid) {
+    return 'error';
+  }
+  const safeNotifId = sanitizeId(notifId, 'n');
+  const safeViewerId = sanitizeId(account.uid, 'u');
+  const notifRef = doc(db, 'broadcastNotifications', safeNotifId);
+  const viewRef = doc(db, 'broadcastNotifications', safeNotifId, 'views', safeViewerId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const existingView = await tx.get(viewRef);
+      if (existingView.exists()) return 'already' as const;
+
+      const notifSnap = await tx.get(notifRef);
+      if (!notifSnap.exists()) return 'already' as const;
+      const data = notifSnap.data() as Record<string, unknown>;
+      if (!data.active) return 'already' as const;
+
+      const currentCount =
+        typeof data.viewCount === 'number' && Number.isFinite(data.viewCount) && data.viewCount >= 0
+          ? Math.floor(data.viewCount)
+          : 0;
+
+      tx.set(viewRef, {
+        notifId: safeNotifId,
+        viewerId: safeViewerId,
+        isGuest: Boolean(account.isAnonymous),
+        viewedAt: serverTimestamp(),
+      });
+      tx.update(notifRef, {
+        viewCount: currentCount + 1,
+      });
+      return 'recorded' as const;
+    });
+  } catch {
+    // Non-fatal: view tracking must never disrupt the user experience
+    return 'error';
+  }
+}
+
+export interface StoredPushSubscription {
+  id: string;
+  ownerId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  isGuest: boolean;
+  deviceType: 'mobile' | 'tablet' | 'desktop';
+}
+
+async function hashEndpointHex(endpoint: string): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const data = new TextEncoder().encode(endpoint);
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      return Array.from(new Uint8Array(digest))
+        .slice(0, 12)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback hash
+  }
+  let h = 2166136261;
+  for (let i = 0; i < endpoint.length; i++) {
+    h ^= endpoint.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+export async function savePushSubscriptionToCloud(
+  account: GoogleAccountInfo,
+  sub: { endpoint: string; p256dh: string; auth: string }
+): Promise<string | null> {
+  if (!account?.uid || !auth.currentUser || auth.currentUser.uid !== account.uid) {
+    return null;
+  }
+  if (!/^https:\/\/.+/i.test(sub.endpoint)) return null;
+  const endpointHash = await hashEndpointHex(sub.endpoint);
+  const subId = sanitizeId(`${account.uid.slice(0, 24)}_${endpointHash}`, 'ps');
+  const path = `pushSubscriptions/${subId}`;
+  const { deviceType } = getClientContext();
+
+  try {
+    const ref = doc(db, 'pushSubscriptions', subId);
+    const existing = await getDoc(ref);
+    const baseData = {
+      endpoint: sub.endpoint.slice(0, 1000),
+      p256dh: sub.p256dh.slice(0, 256),
+      auth: sub.auth.slice(0, 128),
+      isGuest: Boolean(account.isAnonymous),
+      deviceType,
+      updatedAt: serverTimestamp(),
+    };
+    if (existing.exists()) {
+      await updateDoc(ref, baseData);
+    } else {
+      await setDoc(ref, {
+        id: subId,
+        ownerId: sanitizeId(account.uid, 'u'),
+        ...baseData,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return subId;
+  } catch (error) {
+    try {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export async function countAdminPushSubscriptions(): Promise<number> {
+  try {
+    const snap = await getCountFromServer(collection(db, 'pushSubscriptions'));
+    return snap.data().count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function loadAdminPushSubscriptions(
+  target: BroadcastNotificationTarget
+): Promise<StoredPushSubscription[]> {
+  const path = 'pushSubscriptions';
+  try {
+    const q =
+      target === 'guests'
+        ? query(collection(db, path), where('isGuest', '==', true), limit(500))
+        : target === 'signed_in'
+        ? query(collection(db, path), where('isGuest', '==', false), limit(500))
+        : query(collection(db, path), limit(500));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const deviceRaw = data.deviceType;
+        const deviceType: 'mobile' | 'tablet' | 'desktop' =
+          deviceRaw === 'mobile' || deviceRaw === 'tablet' ? deviceRaw : 'desktop';
+        return {
+          id: typeof data.id === 'string' && data.id ? data.id : d.id,
+          ownerId: typeof data.ownerId === 'string' ? data.ownerId : '',
+          endpoint: typeof data.endpoint === 'string' ? data.endpoint : '',
+          p256dh: typeof data.p256dh === 'string' ? data.p256dh : '',
+          auth: typeof data.auth === 'string' ? data.auth : '',
+          isGuest: Boolean(data.isGuest),
+          deviceType,
+        };
+      })
+      .filter((s) => s.endpoint.startsWith('https://') && s.p256dh && s.auth);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deletePushSubscription(subId: string): Promise<void> {
+  const safeId = sanitizeId(subId, 'ps');
+  try {
+    await deleteDoc(doc(db, 'pushSubscriptions', safeId));
+  } catch {
+    // Non-fatal cleanup
+  }
 }

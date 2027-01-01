@@ -29,6 +29,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email == 'tdbgpaules@gmail.com';
+    }
+
     function isValidId(id) {
       return id is string
         && id.size() >= 1
@@ -257,6 +263,54 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidBroadcastNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'createdBy', 'title', 'body', 'kind', 'target', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'createdBy', 'title', 'body', 'kind', 'target',
+          'actionLabel', 'actionUrl', 'active', 'viewCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == notifId && isValidId(data.id)
+        && data.createdBy is string && isValidId(data.createdBy)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 600
+        && data.kind is string && data.kind in ['info', 'feature', 'update', 'alert']
+        && data.target is string && data.target in ['all', 'guests', 'signed_in']
+        && (!('actionLabel' in data) || (data.actionLabel is string && data.actionLabel.size() >= 1 && data.actionLabel.size() <= 40))
+        && (!('actionUrl' in data) || (isValidHttpUrl(data.actionUrl) && data.actionUrl.size() <= 500))
+        && data.active is bool
+        && (!('viewCount' in data) || (data.viewCount is int && data.viewCount >= 0 && data.viewCount <= 10000000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationView(data, notifId, viewerId) {
+      return data.keys().hasAll(['notifId', 'viewerId', 'isGuest', 'viewedAt'])
+        && data.keys().hasOnly(['notifId', 'viewerId', 'isGuest', 'viewedAt'])
+        && data.notifId is string && data.notifId == notifId && isValidId(data.notifId)
+        && data.viewerId is string && data.viewerId == viewerId && data.viewerId == request.auth.uid && isValidId(data.viewerId)
+        && data.isGuest is bool && data.isGuest == isAnonymousUser()
+        && data.viewedAt is timestamp;
+    }
+
+    function canReadBroadcastData(data) {
+      return (isAnonymousUser() && data.active == true && data.target in ['all', 'guests'])
+        || (isVerifiedUser() && data.active == true && data.target in ['all', 'signed_in']);
+    }
+
+    function isValidPushSubscription(data, subId) {
+      return data.keys().hasAll(['id', 'ownerId', 'endpoint', 'p256dh', 'auth', 'isGuest', 'deviceType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'endpoint', 'p256dh', 'auth', 'isGuest', 'deviceType', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == subId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && isValidHttpsUrl(data.endpoint)
+        && data.p256dh is string && data.p256dh.size() >= 16 && data.p256dh.size() <= 256 && data.p256dh.matches('^[A-Za-z0-9\\-_=]+$')
+        && data.auth is string && data.auth.size() >= 8 && data.auth.size() <= 128 && data.auth.matches('^[A-Za-z0-9\\-_=]+$')
+        && data.isGuest is bool && data.isGuest == isAnonymousUser()
+        && data.deviceType is string && data.deviceType in ['mobile', 'tablet', 'desktop']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{userId} (Strict PII Isolation) ---
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -418,6 +472,124 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidShareId(shareId)
         && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: /broadcastNotifications/{notifId} (Admin-authored broadcasts; targeted reads) ---
+    match /broadcastNotifications/{notifId} {
+      allow get: if isValidId(notifId) && (
+        isAdmin()
+        || (isAnonymousUser() && existing().active == true && existing().target in ['all', 'guests'])
+        || (isVerifiedUser() && existing().active == true && existing().target in ['all', 'signed_in'])
+      );
+
+      allow list: if isAdmin()
+        || (isAnonymousUser() && existing().active == true && existing().target in ['all', 'guests'])
+        || (isVerifiedUser() && existing().active == true && existing().target in ['all', 'signed_in']);
+
+      allow create: if isAdmin()
+        && isValidId(notifId)
+        && isValidBroadcastNotification(incoming(), notifId)
+        && incoming().createdBy == request.auth.uid
+        && (!('viewCount' in incoming()) || incoming().viewCount == 0)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(notifId)
+        && isValidBroadcastNotification(incoming(), notifId)
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Tier 1: Admin edits or archives notification (viewCount stays untouched)
+          (
+            isAdmin()
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'body', 'kind', 'target', 'actionLabel', 'actionUrl', 'active', 'updatedAt'
+            ])
+          )
+          // Tier 2: Targeted viewer atomically increments viewCount by +1 with a unique /views/{uid} receipt
+          || (
+            canReadBroadcastData(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['viewCount'])
+            && incoming().viewCount is int
+            && (
+              ('viewCount' in existing() && incoming().viewCount == existing().viewCount + 1)
+              || (!('viewCount' in existing()) && incoming().viewCount == 1)
+            )
+            && !exists(/databases/$(database)/documents/broadcastNotifications/$(notifId)/views/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/broadcastNotifications/$(notifId)/views/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(notifId);
+
+      // --- Subcollection: /broadcastNotifications/{notifId}/views/{viewerId} (Immutable unique view receipts) ---
+      match /views/{viewerId} {
+        allow get: if isValidId(notifId) && isValidId(viewerId) && (
+          isAdmin()
+          || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && viewerId == request.auth.uid)
+        );
+
+        allow list: if isAdmin();
+
+        allow create: if isSignedIn()
+          && (isVerifiedUser() || isAnonymousUser())
+          && isValidId(notifId)
+          && isValidId(viewerId)
+          && viewerId == request.auth.uid
+          && isValidNotificationView(incoming(), notifId, viewerId)
+          && incoming().viewedAt == request.time
+          && exists(/databases/$(database)/documents/broadcastNotifications/$(notifId))
+          && canReadBroadcastData(get(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data)
+          && (
+            ('viewCount' in get(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data
+              && getAfter(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data.viewCount
+                 == get(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data.viewCount + 1)
+            || (!('viewCount' in get(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data)
+              && getAfter(/databases/$(database)/documents/broadcastNotifications/$(notifId)).data.viewCount == 1)
+          );
+
+        allow update: if false;
+
+        allow delete: if isAdmin() && isValidId(notifId) && isValidId(viewerId);
+      }
+    }
+
+    // --- Collection: /pushSubscriptions/{subId} (Device Web Push subscriptions; admin-only list) ---
+    match /pushSubscriptions/{subId} {
+      allow get: if isValidId(subId) && (
+        isAdmin()
+        || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && existing().ownerId == request.auth.uid)
+      );
+
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn()
+        && (isVerifiedUser() || isAnonymousUser())
+        && isValidId(subId)
+        && isValidPushSubscription(incoming(), subId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && (isVerifiedUser() || isAnonymousUser())
+        && isValidId(subId)
+        && isValidPushSubscription(incoming(), subId)
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'endpoint', 'p256dh', 'auth', 'isGuest', 'deviceType', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(subId) && (
+        isAdmin()
+        || (isSignedIn() && (isVerifiedUser() || isAnonymousUser()) && existing().ownerId == request.auth.uid)
+      );
     }
   }
 }

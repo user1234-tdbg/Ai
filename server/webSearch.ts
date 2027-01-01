@@ -629,8 +629,12 @@ export async function fetchSupportingImages(
 ): Promise<SupportingImage[]> {
   const cleanEntities = (resolvedEntities || [])
     .map((e) => e.trim())
-    .filter((e) => e.length >= 2 && e.length <= 70)
+    .filter((e) => e.length >= 2 && e.length <= 70 && !/[<>{};=]/.test(e))
     .slice(0, 3);
+
+  if (cleanEntities.length === 0 && /[<>{};=]/.test(rawQuery)) {
+    return [];
+  }
 
   const primaryQuery = cleanEntities[0] || rawQuery;
   const hasDisambiguation = /\([^)]+\)/.test(primaryQuery);

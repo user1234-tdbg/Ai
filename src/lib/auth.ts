@@ -40,12 +40,20 @@ let isSigningIn = false;
 let anonymousDisabled = false;
 let pendingAnonPromise: Promise<GoogleAccountInfo | null> | null = null;
 
+export const ADMIN_EMAIL = 'tdbgpaules@gmail.com';
+
 export interface GoogleAccountInfo {
   uid: string;
   displayName: string;
   email: string;
   photoURL: string | null;
   isAnonymous?: boolean;
+  emailVerified?: boolean;
+}
+
+export function isAdminAccount(account: GoogleAccountInfo | null | undefined): boolean {
+  if (!account || account.isAnonymous || !account.emailVerified) return false;
+  return account.email.trim().toLowerCase() === ADMIN_EMAIL;
 }
 
 export function getAuthErrorMessage(err: unknown): string {
@@ -85,6 +93,7 @@ export function userToAccountInfo(user: User): GoogleAccountInfo {
       email: '',
       photoURL: null,
       isAnonymous: true,
+      emailVerified: false,
     };
   }
   return {
@@ -93,6 +102,7 @@ export function userToAccountInfo(user: User): GoogleAccountInfo {
     email: user.email || '',
     photoURL: user.photoURL || null,
     isAnonymous: false,
+    emailVerified: Boolean(user.emailVerified),
   };
 }
 

@@ -23,6 +23,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'push-sw.js',
         ],
         manifest: {
           id: '/',
@@ -64,7 +65,8 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,ico,png,jpg,svg,woff,woff2,ttf}'],
-          globIgnores: ['**/version.json'],
+          globIgnores: ['**/version.json', '**/push-sw.js'],
+          importScripts: ['/push-sw.js'],
           // Fetch fresh HTML network-first on every load so updates appear immediately
           navigateFallback: null,
           runtimeCaching: [

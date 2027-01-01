@@ -70,8 +70,10 @@ export function LiveVoiceModal({
   const pendingSourcesRef = useRef<LiveSearchSource[]>([]);
   const onSaveTurnsRef = useRef(onSaveTurns);
   const closedManuallyRef = useRef(false);
+  const mutedRef = useRef(false);
 
   onSaveTurnsRef.current = onSaveTurns;
+  mutedRef.current = muted;
 
   const emitTurns = useCallback(() => {
     if (turnsRef.current.length > 0) {
@@ -107,8 +109,9 @@ export function LiveVoiceModal({
   );
 
   const startSession = useCallback(
-    (selectedVoice: string, streamOverride?: MediaStream | null) => {
+    (selectedVoice: string, streamOverride?: MediaStream | null, keepMuted = false) => {
       controllerRef.current?.disconnect();
+      levelsRef.current = { input: 0, output: 0, smooth: 0 };
       setErrorMsg(null);
       setStatus('connecting');
       setCaptionText('');
@@ -166,6 +169,9 @@ export function LiveVoiceModal({
         },
       });
 
+      if (keepMuted && mutedRef.current) {
+        controller.setMuted(true);
+      }
       controllerRef.current = controller;
       void controller.connect();
     },
@@ -180,7 +186,12 @@ export function LiveVoiceModal({
     pendingAssistantRef.current = '';
     pendingSourcesRef.current = [];
     closedManuallyRef.current = false;
+    mutedRef.current = false;
+    levelsRef.current = { input: 0, output: 0, smooth: 0 };
     setMuted(false);
+    setErrorMsg(null);
+    setCaptionText('');
+    setVoiceMenuOpen(false);
     setSearchingQuery(null);
     setLiveSources([]);
     setVoiceName(defaultVoice);
@@ -224,6 +235,7 @@ export function LiveVoiceModal({
 
   const handleToggleMute = () => {
     const next = !muted;
+    mutedRef.current = next;
     setMuted(next);
     controllerRef.current?.setMuted(next);
   };
@@ -231,7 +243,8 @@ export function LiveVoiceModal({
   const handleSelectVoice = (nextVoice: string) => {
     setVoiceName(nextVoice);
     setVoiceMenuOpen(false);
-    startSession(nextVoice, prewarmedStream);
+    flushPending();
+    startSession(nextVoice, prewarmedStream, true);
   };
 
   const statusText =

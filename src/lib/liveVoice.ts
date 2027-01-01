@@ -176,6 +176,9 @@ export class LiveVoiceController {
 
       if (hasLivePrewarmed && prewarmed) {
         this.mediaStream = prewarmed;
+        for (const track of this.mediaStream.getAudioTracks()) {
+          track.enabled = !this.muted;
+        }
         this.ownsMediaStream = false;
         this.micReady = true;
         if (this.wsReady) {
@@ -205,6 +208,9 @@ export class LiveVoiceController {
         if (this.stopped) {
           this.cleanup();
           return false;
+        }
+        for (const track of this.mediaStream.getAudioTracks()) {
+          track.enabled = !this.muted;
         }
         this.micReady = true;
         if (this.wsReady) {
@@ -636,7 +642,8 @@ export class LiveVoiceController {
       const level = computeRms(channel);
       this.lastInputLevel = Math.max(this.lastInputLevel * 0.65, level);
 
-      const pcm16 = downsampleTo16k(channel, this.inputCtx!.sampleRate);
+      if (!this.inputCtx) return;
+      const pcm16 = downsampleTo16k(channel, this.inputCtx.sampleRate);
       const base64 = int16ToBase64(pcm16);
       if (this.transport === 'direct') {
         this.ws.send(
@@ -722,6 +729,9 @@ export class LiveVoiceController {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) {
+      this.lastInputLevel = 0;
+    }
     if (this.mediaStream) {
       for (const track of this.mediaStream.getAudioTracks()) {
         track.enabled = !muted;

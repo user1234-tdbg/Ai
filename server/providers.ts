@@ -741,6 +741,8 @@ export async function streamGeminiResponse(opts: {
     return fullText;
   };
 
+  let resetHeaderIfUnflushed: () => void = () => {};
+
   const runWithResilience = async (
     sysInstruction: string,
     useNativeSearchTool: boolean
@@ -757,6 +759,7 @@ export async function streamGeminiResponse(opts: {
     let lastErr: unknown = null;
     for (let i = 0; i < attempts.length; i++) {
       if (opts.signal?.aborted) return '';
+      resetHeaderIfUnflushed();
       const cfg = attempts[i];
       try {
         const streamed = await streamAttempt(
@@ -793,6 +796,7 @@ export async function streamGeminiResponse(opts: {
         });
         const retryText = retry.output_text || extractTextFromInteraction(retry);
         if (retryText && retryText.trim()) {
+          resetHeaderIfUnflushed();
           opts.onDelta(retryText);
           return retryText;
         }
@@ -936,7 +940,16 @@ export async function streamGeminiResponse(opts: {
   let headerState: 'pending' | 'done' = opts.enableImages ? 'pending' : 'done';
   let prefixBuf = '';
   let stripLeadingNewlines = false;
+  let emittedAnyVisible = false;
   const TAG_PREFIX = '[[PHOTOS:';
+
+  resetHeaderIfUnflushed = () => {
+    if (!emittedAnyVisible && !sawPhotoTag && !explicitNoPhotos) {
+      headerState = opts.enableImages ? 'pending' : 'done';
+      prefixBuf = '';
+      stripLeadingNewlines = false;
+    }
+  };
 
   const emitVisible = (text: string) => {
     if (!text) return;
@@ -947,10 +960,11 @@ export async function streamGeminiResponse(opts: {
       stripLeadingNewlines = false;
     }
     // Safety net: strip any accidental inline [[PHOTOS:...]] if a model repeated it
-    if (out.includes('[[PHOTOS:')) {
-      out = out.replace(/\[\[PHOTOS:[^\]]*\]\]\s*/g, '');
+    if (/\[\[PHOTOS:/i.test(out)) {
+      out = out.replace(/\[\[PHOTOS:[^\]]*\]\]\s*/gi, '');
       if (!out) return;
     }
+    emittedAnyVisible = true;
     originalOnDelta(out);
     if (opts.enableImages && !sawPhotoTag && !explicitNoPhotos && !imageStarted) {
       accumulatedForImages += out;
@@ -1038,7 +1052,7 @@ export async function streamGeminiResponse(opts: {
       prefixBuf = '';
       if (leftover.trim()) originalOnDelta(leftover);
     }
-    const cleanText = text.replace(/^\s*\[\[PHOTOS:[^\]]*\]\]\s*/i, '').trim();
+    const cleanText = text.replace(/\[\[PHOTOS:[^\]]*\]\]\s*/gi, '').trim();
     if (!opts.signal?.aborted) {
       // Fallback only if model omitted [[PHOTOS:...]] tag completely
       if (opts.enableImages && !sawPhotoTag && !explicitNoPhotos && !imageStarted && cleanText.length >= 24) {

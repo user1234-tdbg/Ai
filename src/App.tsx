@@ -18,6 +18,7 @@ import {
   googleSignIn,
   googleSignOut,
   initAuth,
+  isAdminAccount,
   resolveGoogleRedirectResult,
   type GoogleAccountInfo,
 } from './lib/auth.ts';
@@ -31,14 +32,38 @@ import {
   loadUserProfileFromCloud,
   logAnalyticsEvent,
   migrateLocalConversationsToCloud,
+  recordBroadcastNotificationView,
   renameConversationInCloud,
   saveConversationToCloud,
   saveMessageFeedbackInCloud,
   saveStoredFileToCloud,
+  subscribeBroadcastNotifications,
   subscribeUserConversations,
   syncUserPreferencesToCloud,
   togglePinConversationInCloud,
 } from './lib/firestore.ts';
+import {
+  isNotificationsEnabled,
+  loadReadNotificationIds,
+  loadToastedNotificationIds,
+  loadViewedNotificationIds,
+  markAllNotificationsRead,
+  markAutoPromptNotificationsAttempted,
+  markNotificationRead,
+  markNotificationsPromptDeclined,
+  markNotificationToasted,
+  markNotificationViewedLocally,
+  playSubtleNotificationChime,
+  requestNotificationPermission,
+  sendAppNotification,
+  shouldAutoPromptNotifications,
+} from './lib/notifications.ts';
+import { syncDevicePushSubscription } from './lib/pushClient.ts';
+import {
+  NotificationPermissionPrompt,
+  NotificationsModal,
+  NotificationToast,
+} from './components/NotificationsCenter.tsx';
 import {
   clearAllLocalData,
   getDefaultProfile,
@@ -52,6 +77,7 @@ import {
   saveStoredFiles,
 } from './lib/storage.ts';
 import type {
+  BroadcastNotification,
   ChatMessage,
   Conversation,
   ProjectFolder,
@@ -96,6 +122,11 @@ export default function App() {
   const [sharedChat, setSharedChat] = useState<Conversation | null>(null);
   const [sharedLoading, setSharedLoading] = useState(false);
   const [sharedError, setSharedError] = useState<string | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [showNotifPrompt, setShowNotifPrompt] = useState(false);
+  const [broadcastNotifs, setBroadcastNotifs] = useState<BroadcastNotification[]>([]);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(() => loadReadNotificationIds());
+  const [toastNotif, setToastNotif] = useState<BroadcastNotification | null>(null);
 
   // Track cloud-synced conversation IDs, loaded messages, known cloud message IDs, and write queues
   const cloudConvIdsRef = useRef<Set<string>>(new Set());
@@ -107,13 +138,26 @@ export default function App() {
   const prefsHydratedForUidRef = useRef<string | null>(null);
   const skipNextPrefSyncRef = useRef(false);
   const activeUidRef = useRef<string | null>(null);
+  const googleUserRef = useRef<GoogleAccountInfo | null>(googleUser);
+  const activeModeRef = useRef<ActiveChatMode>(activeMode);
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const storedFilesRef = useRef<StoredFileRecord[]>(storedFiles);
   const profileRef = useRef<UserProfile>(profile);
   const conversationsRef = useRef<Conversation[]>(conversations);
   const activeConversationIdRef = useRef<string | null>(activeConversationId);
+  const recordingViewIdsRef = useRef<Set<string>>(new Set());
 
+  googleUserRef.current = googleUser;
+  activeModeRef.current = activeMode;
+  activeProjectIdRef.current = activeProjectId;
+  storedFilesRef.current = storedFiles;
   profileRef.current = profile;
   conversationsRef.current = conversations;
   activeConversationIdRef.current = activeConversationId;
+
+  const uid = googleUser?.uid ?? null;
+  const isAnon = Boolean(googleUser?.isAnonymous);
+  const isAdmin = useMemo(() => isAdminAccount(googleUser), [googleUser?.email, googleUser?.emailVerified, googleUser?.isAnonymous]);
 
   // Listen to Firebase Google Auth state and finish any pending redirect login
   useEffect(() => {
@@ -156,6 +200,151 @@ export default function App() {
       }
     });
     return unsubscribe;
+  }, []);
+
+  // Ensure even first-time / 1-time guests receive a real Firebase anonymous session on visit
+  // so they can receive broadcast notifications immediately without having to send a message first.
+  useEffect(() => {
+    if (!authReady || uid || sharedIdParam) return;
+    const timer = window.setTimeout(() => {
+      void ensureAnonymousSession();
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [authReady, uid, sharedIdParam]);
+
+  // Show a sleek, non-blocking custom notification prompt after the splash & sidebar peek settle
+  useEffect(() => {
+    if (!splashDone || sharedIdParam || !shouldAutoPromptNotifications()) return;
+    const timer = window.setTimeout(() => {
+      if (shouldAutoPromptNotifications()) {
+        setShowNotifPrompt(true);
+      }
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [splashDone, sharedIdParam]);
+
+  const handleAcceptNotifPrompt = useCallback(() => {
+    setShowNotifPrompt(false);
+    markAutoPromptNotificationsAttempted();
+    void requestNotificationPermission().then((res) => {
+      if (res === 'granted' && googleUserRef.current?.uid) {
+        void syncDevicePushSubscription(googleUserRef.current);
+      }
+    });
+  }, []);
+
+  const handleDeclineNotifPrompt = useCallback(() => {
+    setShowNotifPrompt(false);
+    markNotificationsPromptDeclined();
+  }, []);
+
+  // Keep Web Push device subscription synced in Firestore whenever permission is granted
+  useEffect(() => {
+    if (!authReady || !uid || sharedIdParam) return;
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    if (googleUserRef.current) {
+      void syncDevicePushSubscription(googleUserRef.current);
+    }
+  }, [authReady, uid, isAnon, sharedIdParam]);
+
+  const recordViewOnce = useCallback(
+    (notifId: string, account: GoogleAccountInfo | null, adminFlag: boolean) => {
+      if (!account?.uid || adminFlag) return;
+      const viewedLocal = loadViewedNotificationIds();
+      if (viewedLocal.has(notifId) || recordingViewIdsRef.current.has(notifId)) return;
+      recordingViewIdsRef.current.add(notifId);
+      void recordBroadcastNotificationView(notifId, account)
+        .then((status) => {
+          if (status === 'recorded' || status === 'already') {
+            markNotificationViewedLocally(notifId);
+          } else {
+            recordingViewIdsRef.current.delete(notifId);
+          }
+        })
+        .catch(() => {
+          recordingViewIdsRef.current.delete(notifId);
+        });
+    },
+    []
+  );
+
+  // Live broadcast notifications listener (active for both Google accounts and anonymous guests)
+  useEffect(() => {
+    const account = googleUserRef.current;
+    if (!authReady || !uid || !account || sharedIdParam) {
+      setBroadcastNotifs([]);
+      return;
+    }
+    const unsub = subscribeBroadcastNotifications(
+      account,
+      isAdmin,
+      (items) => {
+        setBroadcastNotifs(items);
+        const readSet = loadReadNotificationIds();
+        const toastedSet = loadToastedNotificationIds();
+        const newestUnread = items.find(
+          (n) => n.active && !readSet.has(n.id) && !toastedSet.has(n.id)
+        );
+        if (newestUnread) {
+          markNotificationToasted(newestUnread.id);
+          setToastNotif(newestUnread);
+          recordViewOnce(newestUnread.id, googleUserRef.current, isAdmin);
+          // Also push a native device notification when tab is in background and user allowed alerts
+          if (
+            isNotificationsEnabled() &&
+            typeof document !== 'undefined' &&
+            (document.hidden || !document.hasFocus())
+          ) {
+            void sendAppNotification({
+              title: newestUnread.title,
+              body: newestUnread.body,
+              tag: `tdbg-broadcast-${newestUnread.id}`,
+              sound: Boolean(profileRef.current.notifySound),
+              url: newestUnread.actionUrl || '/',
+            });
+          } else if (profileRef.current.notifySound) {
+            playSubtleNotificationChime();
+          }
+        }
+      },
+      () => {
+        // Non-fatal: keep UI responsive if offline or rules still deploying
+      }
+    );
+    return unsub;
+  }, [authReady, uid, isAnon, isAdmin, sharedIdParam, recordViewOnce]);
+
+  // Also count unique views for all active notifications displayed when the user opens the inbox
+  useEffect(() => {
+    if (!notificationsOpen || !uid || isAdmin) return;
+    const account = googleUserRef.current;
+    if (!account) return;
+    for (const n of broadcastNotifs) {
+      if (n.active) {
+        recordViewOnce(n.id, account, isAdmin);
+      }
+    }
+  }, [notificationsOpen, broadcastNotifs, uid, isAdmin, recordViewOnce]);
+
+  const unreadNotifCount = useMemo(
+    () => broadcastNotifs.filter((n) => n.active && !readNotifIds.has(n.id)).length,
+    [broadcastNotifs, readNotifIds]
+  );
+
+  const handleMarkNotifRead = useCallback((id: string) => {
+    setReadNotifIds(markNotificationRead(id));
+  }, []);
+
+  const handleMarkAllNotifsRead = useCallback(() => {
+    const activeIds = broadcastNotifs.filter((n) => n.active).map((n) => n.id);
+    if (activeIds.length === 0) return;
+    setReadNotifIds(markAllNotificationsRead(activeIds));
+  }, [broadcastNotifs]);
+
+  const handleDismissToast = useCallback((id: string) => {
+    setToastNotif((prev) => (prev?.id === id ? null : prev));
+    setReadNotifIds(markNotificationRead(id));
   }, []);
 
   // Sync dark/light/system class and browser theme-color
@@ -262,10 +451,10 @@ export default function App() {
   // Log app_open once per session when signed in
   const appOpenLoggedForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!googleUser?.uid || appOpenLoggedForRef.current === googleUser.uid) return;
-    appOpenLoggedForRef.current = googleUser.uid;
-    void logAnalyticsEvent(googleUser.uid, 'app_open', activeMode);
-  }, [googleUser?.uid, activeMode]);
+    if (!uid || appOpenLoggedForRef.current === uid) return;
+    appOpenLoggedForRef.current = uid;
+    void logAnalyticsEvent(uid, 'app_open', activeModeRef.current);
+  }, [uid]);
 
   // Debounced local persistence (only when signed out so accounts stay strictly isolated)
   useEffect(() => {
@@ -274,24 +463,24 @@ export default function App() {
   }, [profile]);
 
   useEffect(() => {
-    if (!authReady || googleUser) return;
+    if (!authReady || uid) return;
     const t = setTimeout(() => saveConversations(conversations), 300);
     return () => clearTimeout(t);
-  }, [authReady, googleUser, conversations]);
+  }, [authReady, uid, conversations]);
 
   useEffect(() => {
-    if (!authReady || googleUser) return;
+    if (!authReady || uid) return;
     const t = setTimeout(() => saveStoredFiles(storedFiles), 300);
     return () => clearTimeout(t);
-  }, [authReady, googleUser, storedFiles]);
+  }, [authReady, uid, storedFiles]);
 
   // Cloud Firestore real-time sync strictly scoped to the signed-in user account
-  const uid = googleUser?.uid ?? null;
   useEffect(() => {
     activeUidRef.current = uid;
     if (!authReady) return;
 
-    if (!uid || !googleUser) {
+    const currentAccount = googleUserRef.current;
+    if (!uid || !currentAccount) {
       cloudConvIdsRef.current.clear();
       loadedMsgMapRef.current.clear();
       syncedMsgIdsRef.current.clear();
@@ -304,7 +493,7 @@ export default function App() {
     }
 
     let cancelled = false;
-    const readyPromise = ensureUserProfile(googleUser, profileRef.current)
+    const readyPromise = ensureUserProfile(currentAccount, profileRef.current)
       .then(async () => {
         if (cancelled || activeUidRef.current !== uid) return;
         const cloudPrefs = await loadUserProfileFromCloud(uid).catch(() => null);
@@ -401,7 +590,7 @@ export default function App() {
       cancelled = true;
       unsubscribe();
     };
-  }, [authReady, uid, googleUser]);
+  }, [authReady, uid, isAnon]);
 
   // Debounced sync of user preferences, custom instructions, memory facts, and last mode
   useEffect(() => {
@@ -735,6 +924,13 @@ export default function App() {
   }, []);
 
   const handleUpdateMessageContent = useCallback((convId: string, msgId: string, updatedContent: string) => {
+    const cached = loadedMsgMapRef.current.get(convId);
+    if (cached) {
+      loadedMsgMapRef.current.set(
+        convId,
+        cached.map((m) => (m.id === msgId ? { ...m, content: updatedContent } : m))
+      );
+    }
     setConversations((prev) => {
       const next = prev.map((c) => {
         if (c.id !== convId) return c;
@@ -744,7 +940,9 @@ export default function App() {
           messages: c.messages.map((m) => (m.id === msgId ? { ...m, content: updatedContent } : m)),
         };
       });
-      saveConversations(next);
+      if (!activeUidRef.current) {
+        saveConversations(next);
+      }
       return next;
     });
   }, []);
@@ -800,6 +998,33 @@ export default function App() {
   const handleOpenLibrary = useCallback(() => setModal('library'), []);
   const handleOpenSettings = useCallback(() => setModal('settings'), []);
   const handleOpenPricing = useCallback(() => setModal('pricing'), []);
+  const handleOpenNotifications = useCallback(() => setNotificationsOpen(true), []);
+  const handleCloseNotifications = useCallback(() => setNotificationsOpen(false), []);
+  const handleSelectProject = useCallback((pid: string | null) => {
+    setActiveProjectId(pid);
+    setActiveConversationId(null);
+  }, []);
+  const handleCreateProject = useCallback(
+    () => setProjectModalState({ open: true, project: null }),
+    []
+  );
+  const handleEditProject = useCallback(
+    (proj: ProjectFolder) => setProjectModalState({ open: true, project: proj }),
+    []
+  );
+  const handleSaveConversationWithProject = useCallback(
+    (conv: Conversation) => {
+      const pid = activeProjectIdRef.current;
+      handleSaveConversation(!conv.projectId && pid ? { ...conv, projectId: pid } : conv);
+    },
+    [handleSaveConversation]
+  );
+
+  const activeProject = useMemo(() => {
+    const pid = activeConversation?.projectId ?? activeProjectId;
+    if (!pid) return null;
+    return projects.find((p) => p.id === pid) || null;
+  }, [activeConversation?.projectId, activeProjectId, projects]);
 
   const handleClearAllData = useCallback(() => {
     const currentUid = activeUidRef.current;
@@ -807,7 +1032,7 @@ export default function App() {
       for (const convId of Array.from(cloudConvIdsRef.current)) {
         void deleteConversationFromCloud(currentUid, convId).catch(() => {});
       }
-      for (const rec of storedFiles) {
+      for (const rec of storedFilesRef.current) {
         void deleteStoredFileFromCloud(currentUid, rec.id).catch(() => {});
       }
       cloudConvIdsRef.current.clear();
@@ -821,7 +1046,7 @@ export default function App() {
     setStoredFiles([]);
     setProfile(getDefaultProfile());
     setActiveMode('auto');
-  }, [storedFiles]);
+  }, []);
 
   const handleClearSharedParam = useCallback(() => {
     setSharedIdParam(null);
@@ -903,12 +1128,9 @@ export default function App() {
         onSetThemeMode={handleSetThemeMode}
         projects={projects}
         activeProjectId={activeProjectId}
-        onSelectProject={(pid) => {
-          setActiveProjectId(pid);
-          setActiveConversationId(null);
-        }}
-        onCreateProject={() => setProjectModalState({ open: true, project: null })}
-        onEditProject={(proj) => setProjectModalState({ open: true, project: proj })}
+        onSelectProject={handleSelectProject}
+        onCreateProject={handleCreateProject}
+        onEditProject={handleEditProject}
         onMoveConversationToProject={handleMoveConversationToProject}
       />
 
@@ -920,25 +1142,41 @@ export default function App() {
         onExpandSidebar={handleExpandSidebar}
         onOpenMobileSidebar={handleOpenMobileSidebar}
         onNewChat={handleNewAutoChat}
-        onSaveConversation={(conv) =>
-          handleSaveConversation(
-            !conv.projectId && activeProjectId ? { ...conv, projectId: activeProjectId } : conv
-          )
-        }
+        onSaveConversation={handleSaveConversationWithProject}
         onSaveFeedback={handleSaveMessageFeedback}
         onUpdateMessageContent={handleUpdateMessageContent}
         onRecordFile={handleRecordFile}
         googleUser={googleUser}
         onOpenAuth={handleOpenAuth}
         profile={profile}
-        activeProject={
-          activeConversation?.projectId
-            ? projects.find((p) => p.id === activeConversation.projectId) || null
-            : activeProjectId
-            ? projects.find((p) => p.id === activeProjectId) || null
-            : null
-        }
-        onEditProject={(proj) => setProjectModalState({ open: true, project: proj })}
+        activeProject={activeProject}
+        onEditProject={handleEditProject}
+        unreadNotifCount={unreadNotifCount}
+        onOpenNotifications={handleOpenNotifications}
+      />
+
+      <NotificationToast
+        notification={notificationsOpen || showNotifPrompt ? null : toastNotif}
+        onOpenInbox={handleOpenNotifications}
+        onDismiss={handleDismissToast}
+      />
+
+      <NotificationPermissionPrompt
+        open={showNotifPrompt && !notificationsOpen}
+        onAllow={handleAcceptNotifPrompt}
+        onDecline={handleDeclineNotifPrompt}
+      />
+
+      <NotificationsModal
+        open={notificationsOpen}
+        onClose={handleCloseNotifications}
+        notifications={broadcastNotifs}
+        readIds={readNotifIds}
+        onMarkRead={handleMarkNotifRead}
+        onMarkAllRead={handleMarkAllNotifsRead}
+        isAdmin={isAdmin}
+        adminUid={googleUser?.uid}
+        account={googleUser}
       />
 
       {projectModalState.open && (

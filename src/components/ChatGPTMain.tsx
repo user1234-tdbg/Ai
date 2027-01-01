@@ -96,6 +96,7 @@ import { PWAInstallButton } from './PWAInstallButton.tsx';
 import { CanvasEditorModal } from './CanvasEditorModal.tsx';
 import { FunctionPlotter } from './FunctionPlotter.tsx';
 import { HeaderToolsMenu } from './HeaderToolsMenu.tsx';
+import { NotificationBellButton } from './NotificationsCenter.tsx';
 import { exportContentToPdf, exportMarkdownToDocx } from '../lib/documentExport.ts';
 import { compressImageForStorage } from '../lib/imageGallery.ts';
 import type { LiveTranscriptTurn } from '../lib/liveVoice.ts';
@@ -117,6 +118,8 @@ interface ChatGPTMainProps {
   profile: UserProfile;
   activeProject?: ProjectFolder | null;
   onEditProject?: (project: ProjectFolder) => void;
+  unreadNotifCount?: number;
+  onOpenNotifications?: () => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -746,6 +749,8 @@ export const ChatGPTMain = memo(function ChatGPTMain({
   profile,
   activeProject,
   onEditProject,
+  unreadNotifCount = 0,
+  onOpenNotifications,
 }: ChatGPTMainProps) {
   const [input, setInput] = useState('');
   const [webSearch, setWebSearch] = useState(false);
@@ -2802,6 +2807,12 @@ export const ChatGPTMain = memo(function ChatGPTMain({
               if (lastReply) handleExportWord(lastReply);
             }}
           />
+          {onOpenNotifications && (
+            <NotificationBellButton
+              unreadCount={unreadNotifCount}
+              onClick={onOpenNotifications}
+            />
+          )}
           <PWAInstallButton />
           {activeMode !== 'about' && shareMessages.length > 0 && (
             <button

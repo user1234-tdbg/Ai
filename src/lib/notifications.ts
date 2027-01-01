@@ -69,6 +69,7 @@ export async function sendAppNotification(opts: {
   body: string;
   tag?: string;
   sound?: boolean;
+  url?: string;
 }): Promise<boolean> {
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
     return false;
@@ -80,18 +81,27 @@ export async function sendAppNotification(opts: {
 
   const title = (opts.title || 'TDBG AI').slice(0, 80);
   const body = (opts.body || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const targetUrl =
+    typeof opts.url === 'string' && (/^https?:\/\//i.test(opts.url) || (opts.url.startsWith('/') && !opts.url.startsWith('//')))
+      ? opts.url
+      : '/';
 
-  // Prefer Service Worker notification when available (works cleanly on installed PWAs & Android Chrome)
+  // Prefer Service Worker notification when available (works cleanly on installed PWAs & Android notification bar)
   try {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg?.showNotification) {
-        await reg.showNotification(title, {
+        const swOptions: NotificationOptions & { renotify?: boolean; vibrate?: number[]; timestamp?: number } = {
           body,
           icon: ICON_URL,
           badge: ICON_URL,
           tag: opts.tag || 'tdbg-ai',
-        });
+          renotify: true,
+          vibrate: [180, 80, 180],
+          timestamp: Date.now(),
+          data: { url: targetUrl },
+        };
+        await reg.showNotification(title, swOptions);
         return true;
       }
     }
@@ -130,3 +140,117 @@ export function notifyIfBackground(opts: {
   if (!document.hidden && document.hasFocus()) return;
   void sendAppNotification(opts);
 }
+
+const READ_NOTIFS_KEY = 'tdbg_read_notifs_v1';
+const TOASTED_NOTIFS_KEY = 'tdbg_toasted_notifs_v1';
+const MAX_TRACKED_NOTIFS = 120;
+
+function readIdList(key: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIdList(key: string, ids: string[]): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(ids.slice(-MAX_TRACKED_NOTIFS)));
+  } catch {
+    // Ignore quota / privacy mode errors
+  }
+}
+
+export function loadReadNotificationIds(): Set<string> {
+  return new Set(readIdList(READ_NOTIFS_KEY));
+}
+
+export function markNotificationRead(id: string): Set<string> {
+  const list = readIdList(READ_NOTIFS_KEY);
+  if (!list.includes(id)) {
+    list.push(id);
+    writeIdList(READ_NOTIFS_KEY, list);
+  }
+  return new Set(list);
+}
+
+export function markAllNotificationsRead(ids: string[]): Set<string> {
+  const merged = Array.from(new Set([...readIdList(READ_NOTIFS_KEY), ...ids]));
+  writeIdList(READ_NOTIFS_KEY, merged);
+  return new Set(merged);
+}
+
+export function loadToastedNotificationIds(): Set<string> {
+  return new Set(readIdList(TOASTED_NOTIFS_KEY));
+}
+
+export function markNotificationToasted(id: string): void {
+  const list = readIdList(TOASTED_NOTIFS_KEY);
+  if (!list.includes(id)) {
+    list.push(id);
+    writeIdList(TOASTED_NOTIFS_KEY, list);
+  }
+}
+
+const VIEWED_NOTIFS_KEY = 'tdbg_viewed_notifs_v1';
+const AUTO_PROMPT_KEY = 'tdbg_notif_autoprompt_ts_v1';
+const NEXT_PROMPT_AT_KEY = 'tdbg_notif_next_prompt_at_v1';
+const AUTO_PROMPT_COOLDOWN_MS = 24 * 60 * 60 * 1000; // 24h cooldown after allow/dismiss without denial
+const DECLINE_PROMPT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000; // 7-day cooldown when user explicitly declines
+
+export function loadViewedNotificationIds(): Set<string> {
+  return new Set(readIdList(VIEWED_NOTIFS_KEY));
+}
+
+export function markNotificationViewedLocally(id: string): void {
+  const list = readIdList(VIEWED_NOTIFS_KEY);
+  if (!list.includes(id)) {
+    list.push(id);
+    writeIdList(VIEWED_NOTIFS_KEY, list);
+  }
+}
+
+export function shouldAutoPromptNotifications(): boolean {
+  if (!isNotificationSupported() || Notification.permission !== 'default') {
+    return false;
+  }
+  try {
+    const nextAtRaw = window.localStorage.getItem(NEXT_PROMPT_AT_KEY);
+    if (nextAtRaw) {
+      const nextAt = Number(nextAtRaw);
+      if (Number.isFinite(nextAt)) {
+        return Date.now() >= nextAt;
+      }
+    }
+    const raw = window.localStorage.getItem(AUTO_PROMPT_KEY);
+    if (!raw) return true;
+    const last = Number(raw);
+    return !Number.isFinite(last) || Date.now() - last > AUTO_PROMPT_COOLDOWN_MS;
+  } catch {
+    return true;
+  }
+}
+
+export function markAutoPromptNotificationsAttempted(): void {
+  try {
+    const now = Date.now();
+    window.localStorage.setItem(AUTO_PROMPT_KEY, String(now));
+    window.localStorage.setItem(NEXT_PROMPT_AT_KEY, String(now + AUTO_PROMPT_COOLDOWN_MS));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function markNotificationsPromptDeclined(): void {
+  try {
+    const now = Date.now();
+    window.localStorage.setItem(AUTO_PROMPT_KEY, String(now));
+    window.localStorage.setItem(NEXT_PROMPT_AT_KEY, String(now + DECLINE_PROMPT_COOLDOWN_MS));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+

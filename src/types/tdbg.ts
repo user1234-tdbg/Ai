@@ -202,3 +202,21 @@ export interface FlashcardsPayload {
   subject: string;
   cards: FlashcardItem[];
 }
+
+export type BroadcastNotificationKind = 'info' | 'feature' | 'update' | 'alert';
+export type BroadcastNotificationTarget = 'all' | 'guests' | 'signed_in';
+
+export interface BroadcastNotification {
+  id: string;
+  createdBy: string;
+  title: string;
+  body: string;
+  kind: BroadcastNotificationKind;
+  target: BroadcastNotificationTarget;
+  actionLabel?: string;
+  actionUrl?: string;
+  active: boolean;
+  viewCount?: number;
+  createdAt: number;
+  updatedAt: number;
+}
