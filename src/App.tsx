@@ -323,18 +323,18 @@ export default function App() {
           markNotificationToasted(newestUnread.id);
           setToastNotif(newestUnread);
           recordViewOnce(newestUnread.id, googleUserRef.current, isAdmin);
-          // Also push a native device notification when tab is in background and user allowed alerts
-          if (
-            isNotificationsEnabled() &&
-            typeof document !== 'undefined' &&
-            (document.hidden || !document.hasFocus())
-          ) {
+          // Push a native OS notification-bar alert like WhatsApp (merged by tag with Web Push so it never duplicates)
+          const isBackground =
+            typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+          const isFreshBroadcast = Date.now() - newestUnread.createdAt < 2 * 60 * 1000;
+          if (isNotificationsEnabled() && (isBackground || isFreshBroadcast)) {
             void sendAppNotification({
               title: newestUnread.title,
               body: newestUnread.body,
               tag: `tdbg-broadcast-${newestUnread.id}`,
               sound: Boolean(profileRef.current.notifySound),
               url: newestUnread.actionUrl || '/',
+              renotify: isBackground,
             });
           } else if (profileRef.current.notifySound) {
             playSubtleNotificationChime();

@@ -31,11 +31,12 @@ import {
 import {
   fetchPushServerConfig,
   sendAdminWebPushBroadcast,
-  syncDevicePushSubscription,
+  syncDevicePushSubscriptionDetailed,
 } from '../lib/pushClient.ts';
 import {
   getNotificationPermission,
   requestNotificationPermission,
+  sendAppNotification,
 } from '../lib/notifications.ts';
 import type {
   BroadcastNotification,
@@ -296,17 +297,33 @@ export function NotificationsModal({
     getNotificationPermission()
   );
   const [pushConfigured, setPushConfigured] = useState<boolean | null>(null);
+  const [pushConfigError, setPushConfigError] = useState<string | null>(null);
   const [pushSubCount, setPushSubCount] = useState<number>(0);
+  const [deviceSyncStatus, setDeviceSyncStatus] = useState<string | null>(null);
+  const [syncingDevice, setSyncingDevice] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
+
+  const refreshAdminPushStatus = async (forceRefresh = false) => {
+    const [cfg, count] = await Promise.all([
+      fetchPushServerConfig(forceRefresh),
+      countAdminPushSubscriptions(),
+    ]);
+    setPushConfigured(cfg.configured);
+    setPushConfigError(cfg.error || null);
+    setPushSubCount(count);
+  };
 
   useEffect(() => {
     if (!open) return;
     setPermState(getNotificationPermission());
+    setDeviceSyncStatus(null);
     if (!isAdmin) return;
     let cancelled = false;
-    void Promise.all([fetchPushServerConfig(), countAdminPushSubscriptions()]).then(
+    void Promise.all([fetchPushServerConfig(true), countAdminPushSubscriptions()]).then(
       ([cfg, count]) => {
         if (cancelled) return;
         setPushConfigured(cfg.configured);
+        setPushConfigError(cfg.error || null);
         setPushSubCount(count);
       }
     );
@@ -326,7 +343,88 @@ export function NotificationsModal({
     const res = await requestNotificationPermission();
     setPermState(res);
     if (res === 'granted' && account) {
-      void syncDevicePushSubscription(account);
+      const syncRes = await syncDevicePushSubscriptionDetailed(account, true);
+      if (syncRes.status === 'subscribed') {
+        setDeviceSyncStatus('Appareil abonné aux alertes de la barre de notification.');
+        if (isAdmin) void refreshAdminPushStatus(true);
+      } else if (syncRes.error) {
+        setDeviceSyncStatus(syncRes.error);
+      }
+    }
+  };
+
+  const handleSyncAdminDevice = async () => {
+    if (!account) return;
+    setSyncingDevice(true);
+    setDeviceSyncStatus(null);
+    setFeedback(null);
+    try {
+      let currentPerm = getNotificationPermission();
+      if (currentPerm === 'default') {
+        currentPerm = await requestNotificationPermission();
+        setPermState(currentPerm);
+      }
+      if (currentPerm !== 'granted') {
+        setDeviceSyncStatus(
+          currentPerm === 'denied'
+            ? 'Autorisation refusée dans les réglages du navigateur.'
+            : 'Notifications non prises en charge sur ce navigateur.'
+        );
+        return;
+      }
+      const syncRes = await syncDevicePushSubscriptionDetailed(account, true);
+      if (syncRes.status === 'subscribed') {
+        setDeviceSyncStatus('Cet appareil est bien abonné et synchronisé.');
+        await refreshAdminPushStatus(true);
+      } else {
+        setDeviceSyncStatus(syncRes.error || 'Synchronisation impossible sur cet appareil.');
+      }
+    } finally {
+      setSyncingDevice(false);
+    }
+  };
+
+  const handleTestOsNotification = async () => {
+    setTestingPush(true);
+    setFeedback(null);
+    try {
+      let currentPerm = getNotificationPermission();
+      if (currentPerm === 'default') {
+        currentPerm = await requestNotificationPermission();
+        setPermState(currentPerm);
+      }
+      if (currentPerm !== 'granted') {
+        setFeedback({
+          type: 'err',
+          text:
+            currentPerm === 'denied'
+              ? 'Autorisez les notifications TDBG AI dans les paramètres de votre navigateur/téléphone.'
+              : 'Ce navigateur ne permet pas les notifications système.',
+        });
+        return;
+      }
+
+      const localShown = await sendAppNotification({
+        title: 'Test · TDBG AI',
+        body: 'Votre barre de notification fonctionne correctement !',
+        tag: `tdbg-test-${Date.now()}`,
+        sound: true,
+        renotify: true,
+      });
+
+      if (localShown) {
+        setFeedback({
+          type: 'ok',
+          text: 'Notification de test envoyée sur la barre système de cet appareil.',
+        });
+      } else {
+        setFeedback({
+          type: 'err',
+          text: "Impossible d'afficher l'alerte système sur ce navigateur (vérifiez la version déployée sur https://tdbgai.vercel.app).",
+        });
+      }
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -360,7 +458,8 @@ export function NotificationsModal({
         actionUrl: cleanUrl || undefined,
       });
 
-      let pushSuffix = '';
+      let feedbackType: 'ok' | 'err' = 'ok';
+      let feedbackText = 'Notification envoyée en direct dans l’application.';
       try {
         const pushRes = await sendAdminWebPushBroadcast({
           title: cleanTitle,
@@ -369,13 +468,38 @@ export function NotificationsModal({
           url: cleanUrl || '/',
           tag: `tdbg-broadcast-${notifId}`,
         });
-        if (pushRes.configured && pushRes.total > 0) {
-          pushSuffix = ` (${pushRes.sent}/${pushRes.total} alerte${pushRes.sent > 1 ? 's' : ''} envoyée${pushRes.sent > 1 ? 's' : ''} sur la barre système)`;
-        } else if (pushRes.configured && pushRes.total === 0) {
-          pushSuffix = ' (aucun appareil encore abonné au Push hors-ligne)';
+        if (!pushRes.configured) {
+          feedbackType = 'err';
+          feedbackText = `Notification enregistrée dans l'app, mais Push système inactif : ${
+            pushRes.error || 'Variables VAPID absentes sur Vercel.'
+          }`;
+        } else if (pushRes.total === 0) {
+          feedbackText =
+            "Notification envoyée dans l'app. Aucun appareil n'est encore abonné au Push système (cliquez sur « Activer cet appareil » ci-dessus sur https://tdbgai.vercel.app).";
+        } else if (pushRes.sent > 0 && pushRes.failed === 0) {
+          feedbackText = `Notification envoyée en direct (${pushRes.sent}/${pushRes.total} alerte${pushRes.sent > 1 ? 's' : ''} sur la barre système).`;
+        } else if (pushRes.sent > 0 && pushRes.failed > 0) {
+          feedbackText = `Notification envoyée (${pushRes.sent}/${pushRes.total} réussies, ${pushRes.failed} en échec${pushRes.error ? ` : ${pushRes.error}` : ''}).`;
+        } else {
+          feedbackType = 'err';
+          feedbackText = `Notification enregistrée dans l'app, mais l'envoi vers la barre système a échoué (0/${pushRes.total})${pushRes.error ? ` : ${pushRes.error}` : '.'}`;
         }
-      } catch {
-        // Non-fatal: in-app Firestore notification already succeeded
+      } catch (pushErr: any) {
+        feedbackType = 'err';
+        feedbackText = `Notification enregistrée dans l'app, mais erreur Push système : ${
+          pushErr?.message || 'Erreur réseau.'
+        }`;
+      }
+
+      if (getNotificationPermission() === 'granted') {
+        void sendAppNotification({
+          title: cleanTitle,
+          body: cleanBody,
+          tag: `tdbg-broadcast-${notifId}`,
+          sound: true,
+          url: cleanUrl || '/',
+          renotify: true,
+        });
       }
 
       setTitle('');
@@ -385,9 +509,10 @@ export function NotificationsModal({
       setKind('info');
       setTarget('all');
       setFeedback({
-        type: 'ok',
-        text: `Notification envoyée en direct${pushSuffix}.`,
+        type: feedbackType,
+        text: feedbackText,
       });
+      void refreshAdminPushStatus(false);
     } catch (err: any) {
       setFeedback({
         type: 'err',
@@ -651,28 +776,65 @@ export function NotificationsModal({
                   </div>
                 </div>
 
-                <div className="flex items-start gap-2.5 rounded-2xl border border-black/10 bg-black/[0.025] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#5D5D5D] dark:border-white/10 dark:bg-white/[0.04] dark:text-[#B4B4B4]">
-                  <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
-                  <div>
-                    {pushConfigured === true ? (
-                      <p>
-                        <strong>Barre de notification active</strong> ·{' '}
-                        {pushSubCount} appareil{pushSubCount > 1 ? 's' : ''} abonné{pushSubCount > 1 ? 's' : ''}{' '}
-                        reçoivent vos alertes même lorsque l&apos;application est fermée.
-                      </p>
-                    ) : pushConfigured === false ? (
-                      <p>
-                        <strong>Alertes en direct actives</strong> dans l&apos;application et les onglets
-                        ouverts. Pour réveiller aussi les téléphones fermés (façon WhatsApp), ajoutez les
-                        clés <strong>VAPID_PUBLIC_KEY</strong> et <strong>VAPID_PRIVATE_KEY</strong> dans
-                        les variables serveur (Vercel / secrets).
-                      </p>
-                    ) : (
-                      <p>
-                        Vos messages sont diffusés en direct aux comptes et aux <strong>invités</strong>{' '}
-                        (et dès leur retour pour les visiteurs occasionnels).
-                      </p>
-                    )}
+                <div className="space-y-2.5 rounded-2xl border border-black/10 bg-black/[0.025] px-3.5 py-3 text-[12px] leading-relaxed text-[#5D5D5D] dark:border-white/10 dark:bg-white/[0.04] dark:text-[#B4B4B4]">
+                  <div className="flex items-start gap-2.5">
+                    <Smartphone className="mt-0.5 h-4 w-4 shrink-0 text-[#0D0D0D] dark:text-[#ECECEC]" />
+                    <div className="min-w-0 flex-1">
+                      {pushConfigured === true ? (
+                        <p>
+                          <strong>Barre de notification active</strong> ·{' '}
+                          {pushSubCount} appareil{pushSubCount > 1 ? 's' : ''} abonné{pushSubCount > 1 ? 's' : ''}{' '}
+                          reçoivent vos alertes même lorsque l&apos;application est fermée.
+                        </p>
+                      ) : pushConfigured === false ? (
+                        <p>
+                          <strong>Push serveur inactif</strong> :{' '}
+                          {pushConfigError ||
+                            'Ajoutez VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY et VAPID_SUBJECT sur Vercel puis redéployez.'}
+                        </p>
+                      ) : (
+                        <p>
+                          Vérification de la configuration Push sur le serveur…
+                        </p>
+                      )}
+                      {deviceSyncStatus && (
+                        <p className="mt-1 font-medium text-[#0D0D0D] dark:text-[#ECECEC]">
+                          {deviceSyncStatus}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={syncingDevice}
+                      onClick={() => void handleSyncAdminDevice()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white px-3 py-1 text-[11.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 disabled:opacity-50 dark:border-white/15 dark:bg-white/10 dark:text-[#ECECEC] dark:hover:bg-white/16"
+                    >
+                      {syncingDevice ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3" />
+                      )}
+                      <span>
+                        {permState === 'granted'
+                          ? 'Synchroniser cet appareil'
+                          : 'Activer cet appareil'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={testingPush}
+                      onClick={() => void handleTestOsNotification()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-black/15 bg-white px-3 py-1 text-[11.5px] font-medium text-[#0D0D0D] transition-colors hover:bg-black/5 disabled:opacity-50 dark:border-white/15 dark:bg-white/10 dark:text-[#ECECEC] dark:hover:bg-white/16"
+                    >
+                      {testingPush ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <BellRing className="h-3 w-3" />
+                      )}
+                      <span>Tester la barre</span>
+                    </button>
                   </div>
                 </div>
 

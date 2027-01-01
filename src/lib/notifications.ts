@@ -70,6 +70,8 @@ export async function sendAppNotification(opts: {
   tag?: string;
   sound?: boolean;
   url?: string;
+  renotify?: boolean;
+  silent?: boolean;
 }): Promise<boolean> {
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
     return false;
@@ -91,13 +93,19 @@ export async function sendAppNotification(opts: {
     if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg?.showNotification) {
-        const swOptions: NotificationOptions & { renotify?: boolean; vibrate?: number[]; timestamp?: number } = {
+        const swOptions: NotificationOptions & {
+          renotify?: boolean;
+          vibrate?: number[];
+          timestamp?: number;
+        } = {
           body,
           icon: ICON_URL,
           badge: ICON_URL,
           tag: opts.tag || 'tdbg-ai',
-          renotify: true,
-          vibrate: [180, 80, 180],
+          renotify: opts.renotify !== false,
+          silent: Boolean(opts.silent),
+          requireInteraction: false,
+          vibrate: opts.silent ? undefined : [200, 100, 200],
           timestamp: Date.now(),
           data: { url: targetUrl },
         };
@@ -114,6 +122,7 @@ export async function sendAppNotification(opts: {
       body,
       icon: ICON_URL,
       tag: opts.tag || 'tdbg-ai',
+      silent: Boolean(opts.silent),
     });
     notif.onclick = () => {
       try {

@@ -54,7 +54,9 @@ self.addEventListener('push', (event) => {
     badge: TDBG_PUSH_ICON,
     tag,
     renotify: true,
-    vibrate: [180, 80, 180],
+    silent: false,
+    requireInteraction: false,
+    vibrate: [200, 100, 200],
     timestamp: Date.now(),
     data: { url },
   };

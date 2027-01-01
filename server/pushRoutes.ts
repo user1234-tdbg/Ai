@@ -21,6 +21,7 @@ const ALLOWED_PUSH_HOST_SUFFIXES = [
   '.push.services.mozilla.com',
   '.push.apple.com',
   '.notify.windows.com',
+  '.push.samsungosp.com',
 ];
 
 function isTrustedPushEndpoint(rawUrl: string): boolean {
@@ -59,10 +60,16 @@ function sanitizeSafeActionUrl(rawUrl: unknown): string {
   return '/';
 }
 
+const DEFAULT_PROJECT_ID = 'gen-lang-client-0617378251';
 let cachedProjectId: string | null = null;
-function getFirebaseProjectId(): string | null {
+function getFirebaseProjectId(): string {
   if (cachedProjectId) return cachedProjectId;
-  const envId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  const envId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    process.env.GCLOUD_PROJECT ||
+    ''
+  ).trim();
   if (envId) {
     cachedProjectId = envId;
     return envId;
@@ -80,18 +87,34 @@ function getFirebaseProjectId(): string | null {
   } catch {
     // Ignore read error
   }
-  return null;
+  cachedProjectId = DEFAULT_PROJECT_ID;
+  return DEFAULT_PROJECT_ID;
 }
 
 function getVerifyAuth() {
   const projectId = getFirebaseProjectId();
-  if (!projectId) return null;
   const adminApp = getApps().length > 0 ? getApp() : initializeApp({ projectId });
   return getAuth(adminApp);
 }
 
+function stripEnvQuotesAndSpaces(raw: string): string {
+  let s = String(raw || '').trim();
+  // Strip accidental wrapping quotes added when pasting into hosting dashboards
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  // Remove stray whitespace/newlines and trailing base64 padding
+  return s.replace(/\s+/g, '').replace(/=+$/, '');
+}
+
 function normalizeVapidSubject(raw: string): string {
-  const cleaned = raw.trim();
+  let cleaned = String(raw || '').trim();
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
   if (!cleaned) return `mailto:${ADMIN_EMAIL}`;
   if (/^https:\/\//i.test(cleaned)) return cleaned;
   const mailMatch = cleaned.match(/^mailto:\s*<?\s*([^\s<>]+@[^\s<>]+)\s*>?$/i);
@@ -101,23 +124,70 @@ function normalizeVapidSubject(raw: string): string {
 }
 
 function getVapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
-  const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
-  const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+  const publicKey = stripEnvQuotesAndSpaces(process.env.VAPID_PUBLIC_KEY || '');
+  const privateKey = stripEnvQuotesAndSpaces(process.env.VAPID_PRIVATE_KEY || '');
   const subject = normalizeVapidSubject(process.env.VAPID_SUBJECT || `mailto:${ADMIN_EMAIL}`);
   if (!publicKey || !privateKey) return null;
   return { publicKey, privateKey, subject };
 }
 
 let vapidInitializedFor: string | null = null;
-function ensureWebPushConfigured() {
+function ensureWebPushConfigured(): {
+  cfg: { publicKey: string; privateKey: string; subject: string } | null;
+  error: string | null;
+} {
   const cfg = getVapidConfig();
-  if (!cfg) return null;
+  if (!cfg) {
+    return {
+      cfg: null,
+      error:
+        'Variables VAPID_PUBLIC_KEY et/ou VAPID_PRIVATE_KEY absentes sur ce serveur (vérifiez Vercel et redéployez).',
+    };
+  }
   const sig = `${cfg.subject}|${cfg.publicKey}`;
   if (vapidInitializedFor !== sig) {
-    setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
-    vapidInitializedFor = sig;
+    try {
+      setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey);
+      vapidInitializedFor = sig;
+    } catch (err: any) {
+      vapidInitializedFor = null;
+      const rawMsg = String(err?.message || '').toLowerCase();
+      let friendly =
+        'Format des clés VAPID invalide sur le serveur. Régénérez une paire propre sans espaces ni guillemets.';
+      if (rawMsg.includes('public key')) {
+        friendly =
+          'VAPID_PUBLIC_KEY invalide (elle doit faire 65 octets en base64url sans guillemets ni espaces).';
+      } else if (rawMsg.includes('private key')) {
+        friendly =
+          'VAPID_PRIVATE_KEY invalide (elle doit faire 32 octets en base64url sans guillemets ni espaces).';
+      } else if (rawMsg.includes('subject')) {
+        friendly =
+          'VAPID_SUBJECT invalide (utilisez mailto:tdbgpaules@gmail.com sans chevrons ni espaces).';
+      }
+      console.error('[TDBG Push] Invalid VAPID config:', err?.message || err);
+      return { cfg: null, error: friendly };
+    }
   }
-  return cfg;
+  return { cfg, error: null };
+}
+
+function summarizePushError(statusCode: number, rawBody: string): string {
+  const low = rawBody.toLowerCase();
+  if (statusCode === 403 || low.includes('vapidpkhashmismatch') || low.includes('public key')) {
+    return 'Clé VAPID différente de celle de l’abonnement de l’appareil. Cliquez sur « Activer / Synchroniser cet appareil » puis réessayez.';
+  }
+  if (statusCode === 401) {
+    return 'Authentification VAPID refusée par le service de notification (vérifiez VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY et VAPID_SUBJECT).';
+  }
+  if (statusCode === 400) {
+    return 'Requête Push refusée par le navigateur (400). Re-synchronisez cet appareil.';
+  }
+  if (statusCode === 429) {
+    return 'Limite temporaire du service Push atteinte (429). Réessayez dans quelques minutes.';
+  }
+  return statusCode
+    ? `Erreur du service Push (code ${statusCode}).`
+    : 'Impossible de joindre le service Push du navigateur.';
 }
 
 interface IncomingSubscription {
@@ -149,10 +219,11 @@ function validateSubscription(raw: unknown): IncomingSubscription | null {
 export function registerPushRoutes(app: express.Express): void {
   // Public endpoint returning only the intentionally public VAPID key (never the private key)
   app.get('/api/push/config', (_req: Request, res: Response) => {
-    const cfg = getVapidConfig();
+    const { cfg, error } = ensureWebPushConfigured();
     res.json({
       configured: Boolean(cfg),
       publicKey: cfg ? cfg.publicKey : null,
+      error: cfg ? null : error,
     });
   });
 
@@ -167,15 +238,13 @@ export function registerPushRoutes(app: express.Express): void {
       }
 
       const verifyAuth = getVerifyAuth();
-      if (!verifyAuth) {
-        return res.status(503).json({ error: 'Vérification d’identité indisponible.' });
-      }
 
       let decoded;
       try {
         decoded = await verifyAuth.verifyIdToken(token);
-      } catch {
-        return res.status(401).json({ error: 'Session expirée ou invalide.' });
+      } catch (err: any) {
+        console.error('[TDBG Push] verifyIdToken failed:', err?.message || err);
+        return res.status(401).json({ error: 'Session expirée ou invalide. Reconnectez-vous.' });
       }
 
       const email = String(decoded.email || '').trim().toLowerCase();
@@ -183,11 +252,13 @@ export function registerPushRoutes(app: express.Express): void {
         return res.status(403).json({ error: 'Accès réservé à l’administrateur.' });
       }
 
-      const cfg = ensureWebPushConfigured();
+      const { cfg, error: vapidErr } = ensureWebPushConfigured();
       if (!cfg) {
         return res.status(503).json({
           configured: false,
-          error: 'Les clés Web Push (VAPID) ne sont pas encore configurées sur le serveur.',
+          error:
+            vapidErr ||
+            'Les clés Web Push (VAPID) ne sont pas encore configurées sur le serveur.',
         });
       }
 
@@ -215,12 +286,22 @@ export function registerPushRoutes(app: express.Express): void {
       }
 
       if (validSubs.length === 0) {
-        return res.json({ configured: true, sent: 0, failed: 0, expiredIds: [] });
+        return res.json({
+          configured: true,
+          sent: 0,
+          failed: 0,
+          expiredIds: [],
+          lastError:
+            rawSubs.length > 0
+              ? 'Aucun abonnement Push valide (format d’adresse non reconnu).'
+              : null,
+        });
       }
 
       const payload = JSON.stringify({ title, body, url, tag });
       let sent = 0;
       let failed = 0;
+      let lastError: string | null = null;
       const expiredIds: string[] = [];
 
       for (let i = 0; i < validSubs.length; i += PUSH_CONCURRENCY) {
@@ -242,10 +323,15 @@ export function registerPushRoutes(app: express.Express): void {
               sent += 1;
             } catch (err: any) {
               const statusCode = Number(err?.statusCode || 0);
+              const errBody = String(err?.body || err?.message || '').slice(0, 200);
               if (statusCode === 404 || statusCode === 410) {
                 expiredIds.push(sub.id);
               } else {
                 failed += 1;
+                if (!lastError) {
+                  lastError = summarizePushError(statusCode, errBody);
+                }
+                console.error('[TDBG Push] Send error:', statusCode, errBody);
               }
             }
           })
@@ -257,6 +343,7 @@ export function registerPushRoutes(app: express.Express): void {
         sent,
         failed,
         expiredIds,
+        lastError,
       });
     } catch (err: any) {
       console.error('[TDBG Push] Broadcast error:', err?.message || err);
